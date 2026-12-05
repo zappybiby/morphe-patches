@@ -1055,6 +1055,9 @@ public final class AndroidAutoPatch {
         @GuardedBy("this")
         private final List<BrowseItem> collected = new ArrayList<>();
         private final Set<String> continuations = new HashSet<>();
+        @Nullable
+        private List<MediaBrowserCompat.MediaItem> firstAttemptItems;
+        private boolean timedOut;
 
         private HomeLoad(BrowseRequest request, Mode mode, String shelfTitle,
                          List<MediaBrowserCompat.MediaItem> podcastFolders) {
@@ -1072,22 +1075,18 @@ public final class AndroidAutoPatch {
                 HomePage page = homePage(response);
                 synchronized (this) { collected.addAll(page.items()); }
                 if (page.continuation().isEmpty() || !continuations.add(page.continuation())) {
-                    finishCollected();
+                    finishCollected(false);
                 } else {
                     requestPage(page.continuation());
                 }
             });
         }
 
-        private void finishCollected() {
+        private synchronized void finishCollected(boolean timedOut) {
             if (finished.get()) return;
+            this.timedOut = timedOut;
             try {
-                List<BrowseItem> snapshot;
-                synchronized (this) {
-                    snapshot = new ArrayList<>(collected);
-                }
-
-                finish(convert(snapshot));
+                finish(convert(new ArrayList<>(collected)));
             } catch (Exception ex) {
                 Logger.printException(() -> "Could not convert Android Auto Home items", ex);
                 finish(Collections.emptyList());
@@ -1095,7 +1094,7 @@ public final class AndroidAutoPatch {
         }
 
         // If a later page fails or times out, return the shelves collected so far.
-        @Override void timedOut() { finishCollected(); }
+        @Override void timedOut() { finishCollected(true); }
 
         private List<MediaBrowserCompat.MediaItem> convert(List<BrowseItem> items) {
             return switch (mode) {
@@ -1115,7 +1114,14 @@ public final class AndroidAutoPatch {
             }
             PreparedItems home = new PreparedItems();
             if (current(client)) {
-                home.addAll(items);
+                if (firstAttemptItems == null && (timedOut || items.isEmpty())) {
+                    var retry = new HomeLoad(request, mode, shelfTitle, podcastFolders);
+                    retry.loadNumber = loadNumber;
+                    retry.firstAttemptItems = items;
+                    retry.start();
+                    return;
+                }
+                home.addAll(items.isEmpty() && firstAttemptItems != null ? firstAttemptItems : items);
                 // Phone music recommendations and Auto podcast folders have no shared ranking; keep each source's order.
                 home.addAll(podcastFolders);
             }
@@ -1288,7 +1294,7 @@ public final class AndroidAutoPatch {
         final BrowseRequest request;
         @Nullable
         final PhoneBrowseClient client;
-        final long loadNumber = browseLoadCounter.incrementAndGet();
+        long loadNumber = browseLoadCounter.incrementAndGet();
         final FolderDelivery folderDelivery;
         final AtomicBoolean finished = new AtomicBoolean();
         @Nullable
