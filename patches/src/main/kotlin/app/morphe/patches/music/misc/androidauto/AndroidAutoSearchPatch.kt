@@ -8,19 +8,23 @@
 package app.morphe.patches.music.misc.androidauto
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
+import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
+import app.morphe.patcher.methodCall
 import app.morphe.patcher.patch.classDefBy
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.addInstructionsAtControlFlowLabel
 import app.morphe.patcher.util.addPatchInterface
+import app.morphe.patcher.util.cloneMutable
 import app.morphe.patcher.util.getReference
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.registersUsed
 import app.morphe.patches.music.interaction.jam.implementsType
-import app.morphe.util.cloneMutable
+import app.morphe.util.findInstructionIndicesReversedOrThrow
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
@@ -142,7 +146,7 @@ private fun hookVoicePlayback() {
     val search = PlayFromSearchFingerprint.method
     val mediaId = PlayFromMediaIdFingerprint.method
     val (resolveSearchCaller, searchCallerResult, readCallerPackage) = PlayFromSearchFingerprint.instructionMatches
-    val (resolveMediaIdCaller, mediaIdCallerResult, readMediaIdCallerPackage) = PlayFromMediaIdFingerprint.instructionMatches
+    val (resolveMediaIdCaller, _, readMediaIdCallerPackage) = PlayFromMediaIdFingerprint.instructionMatches
     val callerResolver = resolveSearchCaller.getMethodCalled()
     val callerField = readCallerPackage.fieldReference
     check(
@@ -162,18 +166,13 @@ private fun hookVoicePlayback() {
     )
 
     val (searchCallerRegister) = searchCallerResult.instruction.registersUsed
-    val (mediaIdCallerRegister) = mediaIdCallerResult.instruction.registersUsed
     val (packageRegister, packageOwnerRegister) = readCallerPackage.instruction.registersUsed
     check(packageOwnerRegister == searchCallerRegister && packageRegister != searchCallerRegister)
 
     mutableClassDefBy(search.definingClass).apply {
         interfaces.add(VOICE_PLAYBACK)
-        methods.add(search.cloneWithPlaybackCaller(
-            "patch_playOriginalSearch", resolveSearchCaller.index, searchCallerRegister, callerResolver.returnType
-        ))
-        methods.add(mediaId.cloneWithPlaybackCaller(
-            "patch_playSearchResult", resolveMediaIdCaller.index, mediaIdCallerRegister, callerResolver.returnType
-        ))
+        methods.add(search.cloneWithPlaybackCaller("patch_playOriginalSearch", callerResolver))
+        methods.add(mediaId.cloneWithPlaybackCaller("patch_playSearchResult", callerResolver))
     }
 
     search.addInstructions(readCallerPackage.index, """
@@ -192,21 +191,17 @@ private fun hookVoicePlayback() {
 /** Reuses the native playback method with the caller captured before the asynchronous search. */
 private fun MutableMethod.cloneWithPlaybackCaller(
     name: String,
-    resolveIndex: Int,
-    callerRegister: Int,
-    callerType: String,
-): MutableMethod {
-    val originalSize = instructions.size
-    return cloneMutable(
-        name = name,
-        accessFlags = AccessFlags.PUBLIC.value or AccessFlags.FINAL.value,
-        parameters = parameters + ImmutableMethodParameter(PLAYBACK_CALLER, null, null),
-        additionalRegisters = 1,
-    ).apply {
-        val callerIndex = resolveIndex + instructions.size - originalSize
-        replaceInstruction(callerIndex, "move-object/from16 v$callerRegister, p3")
-        replaceInstruction(callerIndex + 1, "check-cast v$callerRegister, $callerType")
-    }
+    callerResolver: MethodReference,
+): MutableMethod = cloneMutable(
+    name = name,
+    accessFlags = AccessFlags.PUBLIC.value or AccessFlags.FINAL.value,
+    parameters = parameters + ImmutableMethodParameter(PLAYBACK_CALLER, null, null),
+    additionalRegisters = 1,
+).apply {
+    val callerIndex = findInstructionIndicesReversedOrThrow(methodCall(callerResolver)).single()
+    val callerRegister = getInstruction<OneRegisterInstruction>(callerIndex + 1).registerA
+    replaceInstruction(callerIndex, "move-object/from16 v$callerRegister, p3")
+    replaceInstruction(callerIndex + 1, "check-cast v$callerRegister, ${callerResolver.returnType}")
 }
 
 // endregion
