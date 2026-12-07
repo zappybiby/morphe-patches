@@ -83,7 +83,7 @@ public final class AndroidAutoSearchPatch {
     private static final Map<SearchRequest, SearchCompletion> searchCompletions = new WeakHashMap<>();
     @Nullable
     private static volatile PhoneSearchClient phoneSearchClient;
-    private static final AtomicReference<VoiceSearch> pendingVoiceSearch = new AtomicReference<>();
+    private static final AtomicReference<CompletableFuture<String>> pendingVoiceSearch = new AtomicReference<>();
 
     private AndroidAutoSearchPatch() {}
 
@@ -116,11 +116,28 @@ public final class AndroidAutoSearchPatch {
         }
         if (catalogQuery == null || catalogQuery.trim().isEmpty()) return false;
 
-        VoiceSearch search = new VoiceSearch(client, playback, caller, query,
-                extras == null ? null : new Bundle(extras), catalogQuery.trim(), title);
-        replaceVoiceSearch(search);
-        mainHandler.postDelayed(search.timeout, DEADLINE_MS);
-        BACKGROUND_EXECUTOR.execute(search::start);
+        String searchQuery = catalogQuery.trim();
+        String requestedTitle = TextUtils.isEmpty(title) ? searchQuery : title;
+        Bundle playbackExtras = extras == null ? null : new Bundle(extras);
+        var song = new CompletableFuture<String>();
+        replaceVoiceSearch(song);
+        Runnable timeout = () -> song.complete(null);
+        mainHandler.postDelayed(timeout, DEADLINE_MS);
+        song.whenCompleteAsync((mediaId, error) -> {
+            mainHandler.removeCallbacks(timeout);
+            if (!pendingVoiceSearch.compareAndSet(song, null) || client != phoneSearchClient) return;
+            if (error != null) Logger.printException(() -> "Could not resolve Android Auto voice search", error);
+            try {
+                if (mediaId == null) {
+                    playback.patch_playOriginalSearch(query, playbackExtras, caller);
+                } else {
+                    playback.patch_playSearchResult(mediaId, playbackExtras, caller);
+                }
+            } catch (Exception ex) {
+                Logger.printException(() -> "Could not play Android Auto voice search result", ex);
+            }
+        }, Utils::runOnMainThread);
+        BACKGROUND_EXECUTOR.execute(() -> searchSong(client, searchQuery, requestedTitle, song));
         return true;
     }
 
@@ -129,90 +146,40 @@ public final class AndroidAutoSearchPatch {
         replaceVoiceSearch(null);
     }
 
-    private static void replaceVoiceSearch(@Nullable VoiceSearch search) {
-        VoiceSearch previous = pendingVoiceSearch.getAndSet(search);
-        if (previous != null) previous.cancel();
+    private static void replaceVoiceSearch(@Nullable CompletableFuture<String> song) {
+        var previous = pendingVoiceSearch.getAndSet(song);
+        if (previous != null) previous.cancel(false);
     }
 
-    private static final class VoiceSearch {
-        final PhoneSearchClient client;
-        final VoicePlayback playback;
-        final PlaybackCaller caller;
-        @Nullable final String query;
-        @Nullable final Bundle extras;
-        final String catalogQuery;
-        final String title;
-        final Runnable timeout = () -> finish(null);
-        @Nullable volatile ListenableFuture<PhoneSearchResponse> response;
-
-        VoiceSearch(PhoneSearchClient client, VoicePlayback playback, PlaybackCaller caller,
-                    @Nullable String query, @Nullable Bundle extras, String catalogQuery, @Nullable String title) {
-            this.client = client;
-            this.playback = playback;
-            this.caller = caller;
-            this.query = query;
-            this.extras = extras;
-            this.catalogQuery = catalogQuery;
-            this.title = TextUtils.isEmpty(title) ? catalogQuery : title;
-        }
-
-        void start() {
-            if (pendingVoiceSearch.get() != this || client != phoneSearchClient) return;
-            try {
-                var request = client.patch_search(catalogQuery, false, null, BACKGROUND_EXECUTOR);
-                response = request;
-                if (pendingVoiceSearch.get() != this) {
-                    request.cancel(true);
-                    return;
+    private static void searchSong(PhoneSearchClient client, String query, String title,
+                                   CompletableFuture<String> song) {
+        if (song.isDone() || client != phoneSearchClient) return;
+        try {
+            var request = client.patch_search(query, false, null, BACKGROUND_EXECUTOR);
+            song.whenComplete((ignored, error) -> request.cancel(true));
+            request.addListener(() -> {
+                if (song.isDone()) return;
+                try {
+                    song.complete(findSongMediaId(request.get(), title));
+                } catch (Exception ex) {
+                    song.completeExceptionally(ex);
                 }
-                request.addListener(() -> {
-                    if (pendingVoiceSearch.get() != this) return;
-                    try {
-                        String mediaId = findSongMediaId(request.get());
-                        Utils.runOnMainThread(() -> finish(mediaId));
-                    } catch (Exception ex) {
-                        Logger.printException(() -> "Could not resolve Android Auto voice search", ex);
-                        Utils.runOnMainThread(() -> finish(null));
-                    }
-                }, BACKGROUND_EXECUTOR);
-            } catch (Exception ex) {
-                Logger.printException(() -> "Could not start Android Auto voice search", ex);
-                Utils.runOnMainThread(() -> finish(null));
-            }
+            }, BACKGROUND_EXECUTOR);
+        } catch (Exception ex) {
+            song.completeExceptionally(ex);
         }
+    }
 
-        @Nullable
-        String findSongMediaId(PhoneSearchResponse response) throws InvalidProtocolBufferException {
-            var contents = SearchResponse.parseFrom(response.patch_getResponse().toByteArray()).getContents();
-            for (SearchResult result : AndroidAutoSearchResponseParser.parseSearchResults(contents, false)) {
-                if (result.category() != ResultCategory.SONGS
-                        || (!result.topResult() && !result.title().equalsIgnoreCase(title))) continue;
-                String mediaId = playbackMediaId(result.playCommandBytes(), result.preservePlaybackCommand());
-                if (mediaId != null) return mediaId;
-            }
-            return null;
+    @Nullable
+    private static String findSongMediaId(PhoneSearchResponse response, String title) throws InvalidProtocolBufferException {
+        var contents = SearchResponse.parseFrom(response.patch_getResponse().toByteArray()).getContents();
+        for (SearchResult result : AndroidAutoSearchResponseParser.parseSearchResults(contents, false)) {
+            if (result.category() != ResultCategory.SONGS
+                    || (!result.topResult() && !result.title().equalsIgnoreCase(title))) continue;
+            String mediaId = playbackMediaId(result.playCommandBytes(), result.preservePlaybackCommand());
+            if (mediaId != null) return mediaId;
         }
-
-        void cancel() {
-            mainHandler.removeCallbacks(timeout);
-            var request = response;
-            if (request != null) request.cancel(true);
-        }
-
-        void finish(@Nullable String mediaId) {
-            if (!pendingVoiceSearch.compareAndSet(this, null)) return;
-            cancel();
-            if (client != phoneSearchClient) return;
-            try {
-                if (mediaId == null) {
-                    playback.patch_playOriginalSearch(query, extras, caller);
-                } else {
-                    playback.patch_playSearchResult(mediaId, extras, caller);
-                }
-            } catch (Exception ex) {
-                Logger.printException(() -> "Could not play Android Auto voice search result", ex);
-            }
-        }
+        return null;
     }
 
     /** Injection point. Gives YTM-handled searches a deadline so an offline request cannot keep loading indefinitely. */

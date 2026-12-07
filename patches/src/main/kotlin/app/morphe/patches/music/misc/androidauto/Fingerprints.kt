@@ -718,17 +718,6 @@ private fun playbackCallbackFilters(log: String) = listOf(
     string(log, location = MatchAfterWithin(8))
 )
 
-internal fun playbackCallerPackageFingerprint(resolver: MethodReference, packageType: String) = Fingerprint(
-    definingClass = resolver.definingClass,
-    name = resolver.name,
-    parameters = listOf("Landroid/os/Bundle;", "Z"),
-    returnType = resolver.returnType,
-    filters = listOf(
-        string("getActiveMediaPackageAndSource"),
-        fieldAccess(opcode = Opcode.IGET_OBJECT, definingClass = packageType, type = "Ljava/lang/String;")
-    )
-)
-
 /** Identifies the query and parameter fields in a phone search request. */
 internal object PhoneSearchRequestFingerprint : Fingerprint(
     returnType = "Ljava/lang/String;",

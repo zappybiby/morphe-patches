@@ -151,8 +151,8 @@ private fun hookVoicePlayback() {
                 readMediaIdCallerPackage.fieldReference == callerField
     ) { "Android Auto playback callbacks must use the same caller" }
 
-    val packageNameField = playbackCallerPackageFingerprint(callerResolver, callerField.type)
-        .instructionMatches.last().fieldReference
+    val packageNameField = mediaBrowserPackageNameFingerprint(callerField.type)
+        .instructionMatches.first().fieldReference
     mutableClassDefBy(callerField.definingClass).addPatchInterface(
         PLAYBACK_CALLER, "patch_packageName", """
             iget-object v0, p0, $callerField
