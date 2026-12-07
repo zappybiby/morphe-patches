@@ -11,12 +11,17 @@ import static app.morphe.extension.music.patches.AndroidAutoPatch.BACKGROUND_EXE
 import static app.morphe.extension.music.patches.AndroidAutoPatch.DEADLINE_MS;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.createPlayableSearchResults;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.mainHandler;
+import static app.morphe.extension.music.patches.AndroidAutoPatch.playbackMediaId;
 
+import android.os.Bundle;
+import android.provider.MediaStore;
 import android.support.v4.media.MediaBrowserCompat;
+import android.text.TextUtils;
 
 import androidx.annotation.Nullable;
 
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.MessageLite;
 
 import java.lang.ref.WeakReference;
@@ -28,7 +33,9 @@ import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
+import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.ResultCategory;
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.SearchResult;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
@@ -58,18 +65,154 @@ public final class AndroidAutoSearchPatch {
         void patch_deliverSearchResults(@Nullable List<MediaBrowserCompat.MediaItem> playableResults);
     }
 
+    public interface PlaybackCaller {
+        @Nullable
+        String patch_packageName();
+    }
+
+    public interface VoicePlayback {
+        void patch_playOriginalSearch(@Nullable String query, @Nullable Bundle extras, PlaybackCaller caller);
+        void patch_playSearchResult(String mediaId, @Nullable Bundle extras, PlaybackCaller caller);
+    }
+
+    private static final String ANDROID_AUTO_PACKAGE = "com.google.android.projection.gearhead";
+    private static final String ANY_MEDIA_TYPE = "vnd.android.cursor.item/*";
     private static final long TYPING_DELAY_MS = 250;
     @Nullable
     private static SearchLoad pendingSearch;
     private static final Map<SearchRequest, SearchCompletion> searchCompletions = new WeakHashMap<>();
     @Nullable
     private static volatile PhoneSearchClient phoneSearchClient;
+    private static final AtomicReference<VoiceSearch> pendingVoiceSearch = new AtomicReference<>();
 
     private AndroidAutoSearchPatch() {}
 
     /** Injection point. Saves YTM's search client when its Android Auto service starts. */
     public static void setPhoneSearchClient(@Nullable PhoneSearchClient client) {
+        if (phoneSearchClient == client) return;
         phoneSearchClient = client;
+        cancelVoiceSearch();
+    }
+
+    // Voice playback
+
+    /** Tries the phone catalog for Android Auto song requests before using YTM's voice search. */
+    public static boolean playFromSearch(VoicePlayback playback, @Nullable String query,
+                                         @Nullable Bundle extras, PlaybackCaller caller) {
+        cancelVoiceSearch();
+        PhoneSearchClient client = phoneSearchClient;
+        if (client == null || !ANDROID_AUTO_PACKAGE.equals(caller.patch_packageName())) return false;
+
+        Bundle searchExtras = extras == null ? Bundle.EMPTY : extras;
+        String focus = searchExtras.getString(MediaStore.EXTRA_MEDIA_FOCUS);
+        if (!TextUtils.isEmpty(focus) && !MediaStore.Audio.Media.ENTRY_CONTENT_TYPE.equals(focus)
+                && !ANY_MEDIA_TYPE.equals(focus)) return false;
+
+        String title = searchExtras.getString(MediaStore.EXTRA_MEDIA_TITLE);
+        String catalogQuery = query;
+        if (!TextUtils.isEmpty(title)) {
+            String artist = searchExtras.getString(MediaStore.EXTRA_MEDIA_ARTIST);
+            catalogQuery = TextUtils.isEmpty(artist) ? title : title + " " + artist;
+        }
+        if (catalogQuery == null || catalogQuery.trim().isEmpty()) return false;
+
+        VoiceSearch search = new VoiceSearch(client, playback, caller, query,
+                extras == null ? null : new Bundle(extras), catalogQuery.trim(), title);
+        replaceVoiceSearch(search);
+        mainHandler.postDelayed(search.timeout, DEADLINE_MS);
+        BACKGROUND_EXECUTOR.execute(search::start);
+        return true;
+    }
+
+    /** A new request or a tap on a media item supersedes a pending voice search. */
+    public static void cancelVoiceSearch() {
+        replaceVoiceSearch(null);
+    }
+
+    private static void replaceVoiceSearch(@Nullable VoiceSearch search) {
+        VoiceSearch previous = pendingVoiceSearch.getAndSet(search);
+        if (previous != null) previous.cancel();
+    }
+
+    private static final class VoiceSearch {
+        final PhoneSearchClient client;
+        final VoicePlayback playback;
+        final PlaybackCaller caller;
+        @Nullable final String query;
+        @Nullable final Bundle extras;
+        final String catalogQuery;
+        final String title;
+        final Runnable timeout = () -> finish(null);
+        @Nullable volatile ListenableFuture<PhoneSearchResponse> response;
+
+        VoiceSearch(PhoneSearchClient client, VoicePlayback playback, PlaybackCaller caller,
+                    @Nullable String query, @Nullable Bundle extras, String catalogQuery, @Nullable String title) {
+            this.client = client;
+            this.playback = playback;
+            this.caller = caller;
+            this.query = query;
+            this.extras = extras;
+            this.catalogQuery = catalogQuery;
+            this.title = TextUtils.isEmpty(title) ? catalogQuery : title;
+        }
+
+        void start() {
+            if (pendingVoiceSearch.get() != this || client != phoneSearchClient) return;
+            try {
+                var request = client.patch_search(catalogQuery, false, null, BACKGROUND_EXECUTOR);
+                response = request;
+                if (pendingVoiceSearch.get() != this) {
+                    request.cancel(true);
+                    return;
+                }
+                request.addListener(() -> {
+                    if (pendingVoiceSearch.get() != this) return;
+                    try {
+                        String mediaId = findSongMediaId(request.get());
+                        Utils.runOnMainThread(() -> finish(mediaId));
+                    } catch (Exception ex) {
+                        Logger.printException(() -> "Could not resolve Android Auto voice search", ex);
+                        Utils.runOnMainThread(() -> finish(null));
+                    }
+                }, BACKGROUND_EXECUTOR);
+            } catch (Exception ex) {
+                Logger.printException(() -> "Could not start Android Auto voice search", ex);
+                Utils.runOnMainThread(() -> finish(null));
+            }
+        }
+
+        @Nullable
+        String findSongMediaId(PhoneSearchResponse response) throws InvalidProtocolBufferException {
+            var contents = SearchResponse.parseFrom(response.patch_getResponse().toByteArray()).getContents();
+            for (SearchResult result : AndroidAutoSearchResponseParser.parseSearchResults(contents, false)) {
+                if (result.category() != ResultCategory.SONGS
+                        || (!result.topResult() && !result.title().equalsIgnoreCase(title))) continue;
+                String mediaId = playbackMediaId(result.playCommandBytes(), result.preservePlaybackCommand());
+                if (mediaId != null) return mediaId;
+            }
+            return null;
+        }
+
+        void cancel() {
+            mainHandler.removeCallbacks(timeout);
+            var request = response;
+            if (request != null) request.cancel(true);
+        }
+
+        void finish(@Nullable String mediaId) {
+            if (!pendingVoiceSearch.compareAndSet(this, null)) return;
+            cancel();
+            if (client != phoneSearchClient) return;
+            try {
+                if (mediaId == null) {
+                    playback.patch_playOriginalSearch(query, extras, caller);
+                } else {
+                    playback.patch_playSearchResult(mediaId, extras, caller);
+                }
+            } catch (Exception ex) {
+                Logger.printException(() -> "Could not play Android Auto voice search result", ex);
+            }
+        }
     }
 
     /** Injection point. Gives YTM-handled searches a deadline so an offline request cannot keep loading indefinitely. */

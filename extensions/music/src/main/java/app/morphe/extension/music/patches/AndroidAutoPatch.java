@@ -1259,7 +1259,7 @@ public final class AndroidAutoPatch {
 
     /** @return the Auto media ID that plays this command, or null if the command cannot be played. */
     @Nullable
-    private static String playbackMediaId(byte[] playCommandBytes, boolean preserveCommand) {
+    static String playbackMediaId(byte[] playCommandBytes, boolean preserveCommand) {
         if (playCommandBytes.length > MAX_COMMAND_BYTES) return null;
         var playCommand = new ProtoMessage(playCommandBytes);
         if (!isPlayable(playCommand)) return null;
@@ -1368,7 +1368,7 @@ public final class AndroidAutoPatch {
         // Order categories by their first result; keep each category together so Auto shows one heading.
         for (var result : results) {
             resultsByCategory
-                    .computeIfAbsent(result.category(), ignored -> new ArrayList<>())
+                    .computeIfAbsent(result.section(), ignored -> new ArrayList<>())
                     .add(result);
         }
         Set<String> seenMediaIds = new HashSet<>();
@@ -1378,7 +1378,7 @@ public final class AndroidAutoPatch {
                         searchResult.preservePlaybackCommand());
                 if (mediaId == null || !seenMediaIds.add(mediaId)) continue;
                 playableResults.add(mediaId, searchResult.title(), searchResult.subtitle(), searchResult.artworkUrl(),
-                        true, ResourceUtils.getString(searchResult.category().titleResource));
+                        true, ResourceUtils.getString(searchResult.section().titleResource));
             }
         }
         return playableResults;

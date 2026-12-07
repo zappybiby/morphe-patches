@@ -698,6 +698,37 @@ internal fun mediaBrowserPackageNameFingerprint(type: String) = Fingerprint(
 
 // Android Auto search
 
+internal object PlayFromSearchFingerprint : Fingerprint(
+    returnType = "V",
+    parameters = listOf("Ljava/lang/String;", "Landroid/os/Bundle;"),
+    filters = playbackCallbackFilters("MSC: onPlayFromSearch(). appPkg: '%s' query: '%s'")
+)
+
+internal object PlayFromMediaIdFingerprint : Fingerprint(
+    classFingerprint = PlayFromSearchFingerprint,
+    returnType = "V",
+    parameters = listOf("Ljava/lang/String;", "Landroid/os/Bundle;"),
+    filters = playbackCallbackFilters("MSC: onPlayFromMediaId(). appPkg: '%s' mediaId: '%s'")
+)
+
+private fun playbackCallbackFilters(log: String) = listOf(
+    methodCall(parameters = listOf("Landroid/os/Bundle;", "Z"), returnType = "L"),
+    opcode(Opcode.MOVE_RESULT_OBJECT, location = MatchAfterImmediately()),
+    fieldAccess(opcode = Opcode.IGET_OBJECT, location = MatchAfterImmediately()),
+    string(log, location = MatchAfterWithin(8))
+)
+
+internal fun playbackCallerPackageFingerprint(resolver: MethodReference, packageType: String) = Fingerprint(
+    definingClass = resolver.definingClass,
+    name = resolver.name,
+    parameters = listOf("Landroid/os/Bundle;", "Z"),
+    returnType = resolver.returnType,
+    filters = listOf(
+        string("getActiveMediaPackageAndSource"),
+        fieldAccess(opcode = Opcode.IGET_OBJECT, definingClass = packageType, type = "Ljava/lang/String;")
+    )
+)
+
 /** Identifies the query and parameter fields in a phone search request. */
 internal object PhoneSearchRequestFingerprint : Fingerprint(
     returnType = "Ljava/lang/String;",

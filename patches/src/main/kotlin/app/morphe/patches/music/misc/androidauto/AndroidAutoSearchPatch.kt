@@ -9,16 +9,22 @@ package app.morphe.patches.music.misc.androidauto
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
+import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.classDefBy
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.addInstructionsAtControlFlowLabel
 import app.morphe.patcher.util.addPatchInterface
 import app.morphe.patcher.util.getReference
+import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
+import app.morphe.patcher.util.registersUsed
 import app.morphe.patches.music.interaction.jam.implementsType
+import app.morphe.util.cloneMutable
+import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
 import com.android.tools.smali.dexlib2.util.MethodUtil
 
 private const val SEARCH_PATCH_CLASS =
@@ -29,6 +35,10 @@ private const val PHONE_SEARCH_RESPONSE =
     $$"Lapp/morphe/extension/music/patches/AndroidAutoSearchPatch$PhoneSearchResponse;"
 private const val SEARCH_REQUEST =
     $$"Lapp/morphe/extension/music/patches/AndroidAutoSearchPatch$SearchRequest;"
+private const val VOICE_PLAYBACK =
+    $$"Lapp/morphe/extension/music/patches/AndroidAutoSearchPatch$VoicePlayback;"
+private const val PLAYBACK_CALLER =
+    $$"Lapp/morphe/extension/music/patches/AndroidAutoSearchPatch$PlaybackCaller;"
 private const val FUTURE = "Lcom/google/common/util/concurrent/ListenableFuture;"
 private const val EXECUTOR = "Ljava/util/concurrent/Executor;"
 
@@ -121,6 +131,82 @@ internal fun patchSearch() {
         "$SEARCH_PATCH_CLASS->setPhoneSearchClient($PHONE_SEARCH_CLIENT)V",
     )
     hookSearchRequests()
+    hookVoicePlayback()
+}
+
+// endregion
+
+// region Android Auto voice playback
+
+private fun hookVoicePlayback() {
+    val search = PlayFromSearchFingerprint.method
+    val mediaId = PlayFromMediaIdFingerprint.method
+    val (resolveSearchCaller, searchCallerResult, readCallerPackage) = PlayFromSearchFingerprint.instructionMatches
+    val (resolveMediaIdCaller, mediaIdCallerResult, readMediaIdCallerPackage) = PlayFromMediaIdFingerprint.instructionMatches
+    val callerResolver = resolveSearchCaller.getMethodCalled()
+    val callerField = readCallerPackage.fieldReference
+    check(
+        resolveMediaIdCaller.getMethodCalled() == callerResolver &&
+                callerField.definingClass == callerResolver.returnType &&
+                readMediaIdCallerPackage.fieldReference == callerField
+    ) { "Android Auto playback callbacks must use the same caller" }
+
+    val packageNameField = playbackCallerPackageFingerprint(callerResolver, callerField.type)
+        .instructionMatches.last().fieldReference
+    mutableClassDefBy(callerField.definingClass).addPatchInterface(
+        PLAYBACK_CALLER, "patch_packageName", """
+            iget-object v0, p0, $callerField
+            iget-object v0, v0, $packageNameField
+            return-object v0
+        """
+    )
+
+    val (searchCallerRegister) = searchCallerResult.instruction.registersUsed
+    val (mediaIdCallerRegister) = mediaIdCallerResult.instruction.registersUsed
+    val (packageRegister, packageOwnerRegister) = readCallerPackage.instruction.registersUsed
+    check(packageOwnerRegister == searchCallerRegister && packageRegister != searchCallerRegister)
+
+    mutableClassDefBy(search.definingClass).apply {
+        interfaces.add(VOICE_PLAYBACK)
+        methods.add(search.cloneWithPlaybackCaller(
+            "patch_playOriginalSearch", resolveSearchCaller.index, searchCallerRegister, callerResolver.returnType
+        ))
+        methods.add(mediaId.cloneWithPlaybackCaller(
+            "patch_playSearchResult", resolveMediaIdCaller.index, mediaIdCallerRegister, callerResolver.returnType
+        ))
+    }
+
+    search.addInstructions(readCallerPackage.index, """
+        invoke-static { p0, p1, p2, v$searchCallerRegister }, $SEARCH_PATCH_CLASS->playFromSearch(${VOICE_PLAYBACK}Ljava/lang/String;Landroid/os/Bundle;$PLAYBACK_CALLER)Z
+        move-result v$packageRegister
+        if-eqz v$packageRegister, :native_search
+        return-void
+        :native_search
+        nop
+    """)
+    mediaId.addInstructions(0, """
+        invoke-static { }, $SEARCH_PATCH_CLASS->cancelVoiceSearch()V
+    """)
+}
+
+/** Reuses the native playback method with the caller captured before the asynchronous search. */
+private fun MutableMethod.cloneWithPlaybackCaller(
+    name: String,
+    resolveIndex: Int,
+    callerRegister: Int,
+    callerType: String,
+): MutableMethod {
+    val originalSize = instructions.size
+    return cloneMutable(
+        name = name,
+        accessFlags = AccessFlags.PUBLIC.value or AccessFlags.FINAL.value,
+        parameters = parameters + ImmutableMethodParameter(PLAYBACK_CALLER, null, null),
+        additionalRegisters = 1,
+    ).apply {
+        val callerIndex = resolveIndex + instructions.size - originalSize
+        replaceInstruction(callerIndex, "move-object/from16 v$callerRegister, p3")
+        replaceInstruction(callerIndex + 1, "check-cast v$callerRegister, $callerType")
+    }
 }
 
 // endregion
