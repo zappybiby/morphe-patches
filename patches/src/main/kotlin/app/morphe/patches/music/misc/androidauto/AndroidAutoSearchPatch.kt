@@ -18,7 +18,6 @@ import app.morphe.patcher.util.addInstructionsAtControlFlowLabel
 import app.morphe.patcher.util.addPatchInterface
 import app.morphe.patcher.util.cloneMutable
 import app.morphe.patcher.util.getReference
-import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.registersUsed
 import app.morphe.patches.music.interaction.jam.implementsType
 import app.morphe.util.findInstructionIndicesReversedOrThrow
@@ -144,16 +143,10 @@ internal fun patchSearch() {
 
 private fun hookVoicePlayback() {
     val search = PlayFromSearchFingerprint.method
-    val mediaId = PlayFromMediaIdFingerprint.method
     val (resolveSearchCaller, searchCallerResult, readCallerPackage) = PlayFromSearchFingerprint.instructionMatches
-    val (resolveMediaIdCaller, _, readMediaIdCallerPackage) = PlayFromMediaIdFingerprint.instructionMatches
     val callerResolver = resolveSearchCaller.getMethodCalled()
     val callerField = readCallerPackage.fieldReference
-    check(
-        resolveMediaIdCaller.getMethodCalled() == callerResolver &&
-                callerField.definingClass == callerResolver.returnType &&
-                readMediaIdCallerPackage.fieldReference == callerField
-    ) { "Android Auto playback callbacks must use the same caller" }
+    check(callerField.definingClass == callerResolver.returnType)
 
     val packageNameField = mediaBrowserPackageNameFingerprint(callerField.type)
         .instructionMatches.first().fieldReference
@@ -170,9 +163,19 @@ private fun hookVoicePlayback() {
     check(packageOwnerRegister == searchCallerRegister && packageRegister != searchCallerRegister)
 
     mutableClassDefBy(search.definingClass).apply {
-        interfaces.add(VOICE_PLAYBACK)
-        methods.add(search.cloneWithPlaybackCaller("patch_playOriginalSearch", callerResolver))
-        methods.add(mediaId.cloneWithPlaybackCaller("patch_playSearchResult", callerResolver))
+        addPatchInterface(VOICE_PLAYBACK, "patch_playSearchResult", PlayFromMediaIdFingerprint.method)
+        // Fallback search needs the caller captured during the original media session callback.
+        val fallback = search.cloneMutable(
+            name = "patch_playOriginalSearch",
+            accessFlags = AccessFlags.PUBLIC.value or AccessFlags.FINAL.value,
+            parameters = search.parameters + ImmutableMethodParameter(PLAYBACK_CALLER, null, null),
+            additionalRegisters = 1,
+        )
+        val callerIndex = fallback.findInstructionIndicesReversedOrThrow(methodCall(callerResolver)).single()
+        val register = fallback.getInstruction<OneRegisterInstruction>(callerIndex + 1).registerA
+        fallback.replaceInstruction(callerIndex, "move-object/from16 v$register, p3")
+        fallback.replaceInstruction(callerIndex + 1, "check-cast v$register, ${callerResolver.returnType}")
+        methods.add(fallback)
     }
 
     search.addInstructions(readCallerPackage.index, """
@@ -183,22 +186,6 @@ private fun hookVoicePlayback() {
         :native_search
         nop
     """)
-}
-
-/** Reuses the native playback method with the caller captured before the asynchronous search. */
-private fun MutableMethod.cloneWithPlaybackCaller(
-    name: String,
-    callerResolver: MethodReference,
-): MutableMethod = cloneMutable(
-    name = name,
-    accessFlags = AccessFlags.PUBLIC.value or AccessFlags.FINAL.value,
-    parameters = parameters + ImmutableMethodParameter(PLAYBACK_CALLER, null, null),
-    additionalRegisters = 1,
-).apply {
-    val callerIndex = findInstructionIndicesReversedOrThrow(methodCall(callerResolver)).single()
-    val callerRegister = getInstruction<OneRegisterInstruction>(callerIndex + 1).registerA
-    replaceInstruction(callerIndex, "move-object/from16 v$callerRegister, p3")
-    replaceInstruction(callerIndex + 1, "check-cast v$callerRegister, ${callerResolver.returnType}")
 }
 
 // endregion

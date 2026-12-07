@@ -71,7 +71,7 @@ public final class AndroidAutoSearchPatch {
 
     public interface VoicePlayback {
         void patch_playOriginalSearch(@Nullable String query, @Nullable Bundle extras, PlaybackCaller caller);
-        void patch_playSearchResult(String mediaId, @Nullable Bundle extras, PlaybackCaller caller);
+        void patch_playSearchResult(String mediaId, @Nullable Bundle extras);
     }
 
     private static final String ANDROID_AUTO_PACKAGE = "com.google.android.projection.gearhead";
@@ -125,7 +125,7 @@ public final class AndroidAutoSearchPatch {
                 if (mediaId == null) {
                     playback.patch_playOriginalSearch(query, playbackExtras, caller);
                 } else {
-                    playback.patch_playSearchResult(mediaId, playbackExtras, caller);
+                    playback.patch_playSearchResult(mediaId, playbackExtras);
                 }
             } catch (Exception ex) {
                 Logger.printException(() -> "Could not play Android Auto voice search result", ex);

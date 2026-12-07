@@ -701,21 +701,19 @@ internal fun mediaBrowserPackageNameFingerprint(type: String) = Fingerprint(
 internal object PlayFromSearchFingerprint : Fingerprint(
     returnType = "V",
     parameters = listOf("Ljava/lang/String;", "Landroid/os/Bundle;"),
-    filters = playbackCallbackFilters("MSC: onPlayFromSearch(). appPkg: '%s' query: '%s'")
+    filters = listOf(
+        methodCall(parameters = listOf("Landroid/os/Bundle;", "Z"), returnType = "L"),
+        opcode(Opcode.MOVE_RESULT_OBJECT, location = MatchAfterImmediately()),
+        fieldAccess(opcode = Opcode.IGET_OBJECT, location = MatchAfterImmediately()),
+        string("MSC: onPlayFromSearch(). appPkg: '%s' query: '%s'", location = MatchAfterWithin(8))
+    )
 )
 
 internal object PlayFromMediaIdFingerprint : Fingerprint(
     classFingerprint = PlayFromSearchFingerprint,
     returnType = "V",
     parameters = listOf("Ljava/lang/String;", "Landroid/os/Bundle;"),
-    filters = playbackCallbackFilters("MSC: onPlayFromMediaId(). appPkg: '%s' mediaId: '%s'")
-)
-
-private fun playbackCallbackFilters(log: String) = listOf(
-    methodCall(parameters = listOf("Landroid/os/Bundle;", "Z"), returnType = "L"),
-    opcode(Opcode.MOVE_RESULT_OBJECT, location = MatchAfterImmediately()),
-    fieldAccess(opcode = Opcode.IGET_OBJECT, location = MatchAfterImmediately()),
-    string(log, location = MatchAfterWithin(8))
+    filters = listOf(string("MSC: onPlayFromMediaId(). appPkg: '%s' mediaId: '%s'"))
 )
 
 /** Identifies the query and parameter fields in a phone search request. */
