@@ -183,9 +183,6 @@ private fun hookVoicePlayback() {
         :native_search
         nop
     """)
-    mediaId.addInstructions(0, """
-        invoke-static { }, $SEARCH_PATCH_CLASS->cancelVoiceSearch()V
-    """)
 }
 
 /** Reuses the native playback method with the caller captured before the asynchronous search. */

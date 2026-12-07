@@ -33,7 +33,6 @@ import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.ResultCategory;
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.SearchResult;
@@ -83,15 +82,12 @@ public final class AndroidAutoSearchPatch {
     private static final Map<SearchRequest, SearchCompletion> searchCompletions = new WeakHashMap<>();
     @Nullable
     private static volatile PhoneSearchClient phoneSearchClient;
-    private static final AtomicReference<CompletableFuture<String>> pendingVoiceSearch = new AtomicReference<>();
 
     private AndroidAutoSearchPatch() {}
 
     /** Injection point. Saves YTM's search client when its Android Auto service starts. */
     public static void setPhoneSearchClient(@Nullable PhoneSearchClient client) {
-        if (phoneSearchClient == client) return;
         phoneSearchClient = client;
-        cancelVoiceSearch();
     }
 
     // Voice playback
@@ -99,7 +95,6 @@ public final class AndroidAutoSearchPatch {
     /** Tries the phone catalog for Android Auto song requests before using YTM's voice search. */
     public static boolean playFromSearch(VoicePlayback playback, @Nullable String query,
                                          @Nullable Bundle extras, PlaybackCaller caller) {
-        cancelVoiceSearch();
         PhoneSearchClient client = phoneSearchClient;
         if (client == null || !ANDROID_AUTO_PACKAGE.equals(caller.patch_packageName())) return false;
 
@@ -120,12 +115,11 @@ public final class AndroidAutoSearchPatch {
         String requestedTitle = TextUtils.isEmpty(title) ? searchQuery : title;
         Bundle playbackExtras = extras == null ? null : new Bundle(extras);
         var song = new CompletableFuture<String>();
-        replaceVoiceSearch(song);
         Runnable timeout = () -> song.complete(null);
         mainHandler.postDelayed(timeout, DEADLINE_MS);
         song.whenCompleteAsync((mediaId, error) -> {
             mainHandler.removeCallbacks(timeout);
-            if (!pendingVoiceSearch.compareAndSet(song, null) || client != phoneSearchClient) return;
+            if (client != phoneSearchClient) return;
             if (error != null) Logger.printException(() -> "Could not resolve Android Auto voice search", error);
             try {
                 if (mediaId == null) {
@@ -139,16 +133,6 @@ public final class AndroidAutoSearchPatch {
         }, Utils::runOnMainThread);
         BACKGROUND_EXECUTOR.execute(() -> searchSong(client, searchQuery, requestedTitle, song));
         return true;
-    }
-
-    /** A new request or a tap on a media item supersedes a pending voice search. */
-    public static void cancelVoiceSearch() {
-        replaceVoiceSearch(null);
-    }
-
-    private static void replaceVoiceSearch(@Nullable CompletableFuture<String> song) {
-        var previous = pendingVoiceSearch.getAndSet(song);
-        if (previous != null) previous.cancel(false);
     }
 
     private static void searchSong(PhoneSearchClient client, String query, String title,
