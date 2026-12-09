@@ -23,15 +23,13 @@ private const val PLAYBACK_CALLER =
 /** Uses the Android Auto catalog client to play voice search results that Gemini sends to YTM. */
 @Suppress("unused")
 val androidAutoVoicePlaybackPatch = patch(
-    name = "Android Auto Gemini voice playback",
-    description = "Plays songs, albums, and playlists requested through Gemini in Android Auto.",
+    name = "Android Auto Gemini Support",
+    description = "Say \"Hey Google, play ... On Morphe Music\" while connected to Auto. Experimental.",
     default = false,
 ) {
     dependsOn(androidAutoPatch)
 
     compatibleWith(COMPATIBILITY_YOUTUBE_MUSIC)
-
-    extendWith("extensions/music-android-auto-voice.mpe")
 
     execute {
         hookVoicePlayback()
