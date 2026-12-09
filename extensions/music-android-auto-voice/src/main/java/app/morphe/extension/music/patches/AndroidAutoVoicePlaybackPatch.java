@@ -137,24 +137,22 @@ public final class AndroidAutoVoicePlaybackPatch {
         for (SearchResult result : results) {
             VoiceMatch match = search.match(result);
             if (match == VoiceMatch.NONE || match.compareTo(best) < 0) continue;
+            String candidate = playbackMediaId(result.playCommandBytes(), result.preservePlaybackCommand());
+            if (candidate == null) continue;
             if (match != best) {
                 best = match;
-                matchedCategory = null;
-                mediaId = null;
+                matchedCategory = result.category();
+                mediaId = candidate;
                 ambiguous = false;
-            }
-            if (matchedCategory != null && matchedCategory != result.category()) {
+            } else if (matchedCategory != result.category()) {
                 ambiguous = true;
-                continue;
             }
-            matchedCategory = result.category();
-            if (mediaId == null) mediaId = playbackMediaId(result.playCommandBytes(), result.preservePlaybackCommand());
         }
         return ambiguous ? null : mediaId;
     }
 
     /** Ordered from weakest to strongest so match ranks can be compared directly. */
-    private enum VoiceMatch { NONE, TITLE, TOP_TITLE, TITLE_AND_DETAIL, MEDIA_TYPE }
+    private enum VoiceMatch { NONE, TITLE, TOP_TITLE, TITLE_AND_DETAIL, TOP_TITLE_AND_DETAIL, MEDIA_TYPE }
 
     /** Holds the catalog query and the media details that a result must match. */
     private record VoiceSearch(String query, @Nullable ResultCategory category, String name,
@@ -217,16 +215,17 @@ public final class AndroidAutoVoicePlaybackPatch {
             boolean artistMatches = artist.isEmpty()
                     || (result.category() == ResultCategory.ARTISTS && artist.equalsIgnoreCase(result.title()));
             boolean albumMatches = album.isEmpty();
-            // Prefer a top result for a title match. A matched detail or media type ranks higher.
+            // Prefer the catalog's top result when the same media details match.
             VoiceMatch titleMatch = result.topResult() ? VoiceMatch.TOP_TITLE : VoiceMatch.TITLE;
+            VoiceMatch detailMatch = result.topResult() ? VoiceMatch.TOP_TITLE_AND_DETAIL : VoiceMatch.TITLE_AND_DETAIL;
             VoiceMatch match = name.isEmpty() ? matchQuery(result.title(), kind, titleMatch) : titleMatch;
             for (String entry : result.subtitle().split(" • ")) {
                 String detail = entry.trim();
                 artistMatches |= artist.equalsIgnoreCase(detail);
                 albumMatches |= album.equalsIgnoreCase(detail);
                 if (!name.isEmpty() || detail.isEmpty() || match == VoiceMatch.MEDIA_TYPE) continue;
-                VoiceMatch joined = matchQuery(result.title() + " " + detail, kind, VoiceMatch.TITLE_AND_DETAIL);
-                VoiceMatch by = matchQuery(result.title() + " by " + detail, kind, VoiceMatch.TITLE_AND_DETAIL);
+                VoiceMatch joined = matchQuery(result.title() + " " + detail, kind, detailMatch);
+                VoiceMatch by = matchQuery(result.title() + " by " + detail, kind, detailMatch);
                 if (joined.compareTo(match) > 0) match = joined;
                 if (by.compareTo(match) > 0) match = by;
             }
