@@ -45,6 +45,7 @@ import app.morphe.extension.assistant.AssistantCatalog.SettingEntry;
 import app.morphe.extension.assistant.AssistantKeywords.BuiltInMatch;
 import app.morphe.extension.assistant.AssistantKeywords.MatchResult;
 import app.morphe.extension.shared.Logger;
+import app.morphe.extension.shared.settings.BaseSettings;
 import app.morphe.extension.shared.settings.StringSetting;
 
 final class AssistantModel {
@@ -64,6 +65,10 @@ final class AssistantModel {
     private static final float QUIP_TEMPERATURE = 1.0f;
     private static final int QUIP_TOP_K = 64;
     private static final int QUIP_MAX_OUTPUT_TOKENS = 48;
+    /**
+     * Other languages than English take more tokens per word.
+     */
+    private static final int QUIP_MAX_OUTPUT_TOKENS_OTHER_LANGUAGE = 96;
     private static final Random QUIP_RANDOM = new Random();
 
     private static final String[] REJECTED_QUIP_PHRASES = {
@@ -89,6 +94,11 @@ final class AssistantModel {
     private static boolean modelReady;
     private static boolean modelUnavailable;
     private static final List<String> recentQuips = new ArrayList<>();
+    /**
+     * The reply that is being generated, or null if there is none.
+     */
+    @Nullable
+    private static ListenableFuture<GenerateContentResponse> pendingReply;
 
     interface StatusListener {
         void onReady();
@@ -154,6 +164,16 @@ final class AssistantModel {
     }
 
     static void closeQuietly() {
+        closeGemini();
+        AssistantLocalModel.resetSearch();
+        AssistantLocalModel.closeEngine();
+    }
+
+    /**
+     * Closes Gemini Nano, so its availability is checked again the next time it is prepared.
+     */
+    static void closeGemini() {
+        cancelReply();
         downloadInProgress = false;
         lastDownloadPercent = -1;
         modelReady = false;
@@ -168,8 +188,6 @@ final class AssistantModel {
                 Logger.printException(() -> "close failure", ex);
             }
         }
-        AssistantLocalModel.resetSearch();
-        AssistantLocalModel.closeEngine();
     }
 
     private static void ensureModel(Context context) {
@@ -327,7 +345,9 @@ final class AssistantModel {
         builder.setTemperature(QUIP_TEMPERATURE);
         builder.setTopK(QUIP_TOP_K);
         builder.setSeed(QUIP_RANDOM.nextInt(Integer.MAX_VALUE));
-        builder.setMaxOutputTokens(QUIP_MAX_OUTPUT_TOKENS);
+        builder.setMaxOutputTokens(getQuipLanguageName() != null
+                ? QUIP_MAX_OUTPUT_TOKENS_OTHER_LANGUAGE
+                : QUIP_MAX_OUTPUT_TOKENS);
         generate(context, builder, listener);
     }
 
@@ -338,10 +358,19 @@ final class AssistantModel {
             listener.onError();
             return;
         }
+        cancelReply();
         try {
             ListenableFuture<GenerateContentResponse> future =
                     futures.generateContent(builder.build());
+            pendingReply = future;
             future.addListener(() -> {
+                if (pendingReply == future) {
+                    pendingReply = null;
+                }
+                if (future.isCancelled()) {
+                    Logger.printDebug(() -> "generateContent canceled");
+                    return;
+                }
                 String text;
                 try {
                     text = extractResponseText(future.get());
@@ -355,6 +384,17 @@ final class AssistantModel {
         } catch (Throwable ex) {
             Logger.printException(() -> "generateContent failure", ex);
             listener.onError();
+        }
+    }
+
+    /**
+     * Stops the reply that is being generated, if there is one. Its listener is not called.
+     */
+    static void cancelReply() {
+        ListenableFuture<GenerateContentResponse> future = pendingReply;
+        pendingReply = null;
+        if (future != null) {
+            future.cancel(true);
         }
     }
 
@@ -372,8 +412,24 @@ final class AssistantModel {
                 + "If no page fits, reply exactly: none";
     }
 
+    /**
+     * @return The English name of the Morphe language, or null if it is English.
+     */
+    @Nullable
+    private static String getQuipLanguageName() {
+        Locale locale = BaseSettings.MORPHE_LANGUAGE.get().getLocale();
+        if (Locale.ENGLISH.getLanguage().equals(locale.getLanguage())) {
+            return null;
+        }
+        return locale.getDisplayLanguage(Locale.ENGLISH);
+    }
+
     static String buildQuipPrompt(String userQuery, boolean includeRecent) {
+        String language = getQuipLanguageName();
         return "Write a cheeky one-liner reacting to a request typed into the wrong place. Tease the request itself with a pun or playful exaggeration. Kind, never mean. Under 18 words.\n"
+                + (language != null
+                        ? "Write the line in " + language + ", even though the examples are in English.\n"
+                        : "")
                 + "Examples of the style (do not reuse them):\n"
                 + "Request: walk my dog -> Line: I'd love to, but I have no legs and frankly no leash.\n"
                 + "Request: fix my car -> Line: My mechanical skills peak at toggling switches. Your engine deserves better.\n"
@@ -382,7 +438,8 @@ final class AssistantModel {
                 + (includeRecent && !recentQuips.isEmpty()
                         ? "Avoid repeating: " + String.join(" / ", recentQuips) + "\n"
                         : "")
-                + "Request: " + userQuery + " -> Line:";
+                + "Request: " + userQuery + " -> Line"
+                + (language != null ? " in " + language : "") + ":";
     }
 
     static String buildDetailPrompt(

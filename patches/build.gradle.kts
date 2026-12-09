@@ -90,6 +90,7 @@ dependencies {
 animalsniffer {
     // Only the main source set ships in the patches file.
     sourceSets = listOf(project.sourceSets["main"])
+    reportsDir = layout.buildDirectory.dir("reports/animalsniffer").get().asFile
 }
 
 // The translated strings of addresources, converted to JSON at build time by the converter of
@@ -232,10 +233,12 @@ tasks {
 
 // libass-jni native libraries for the YouTube captions patch. Their license texts are in
 // LicensesDialog and their source is published with the libass-jni release.
-val libassJni: Configuration by configurations.creating { isTransitive = false }
+val libassJni = configurations.create("libassJni") { isTransitive = false }
 dependencies { libassJni(libs.libass.jni) { artifact { type = "aar" } } }
 
 val libassResources = tasks.register<Sync>("libassResources") {
+    description = "Extracts the libass-jni native libraries into generated resources"
+
     val archives = libassJni
     from({ archives.map { zipTree(it) } })
     include("jni/*/*.so")

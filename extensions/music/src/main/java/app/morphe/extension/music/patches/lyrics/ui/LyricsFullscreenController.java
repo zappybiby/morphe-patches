@@ -118,10 +118,9 @@ final class LyricsFullscreenController {
     private ViewGroup.LayoutParams originalParams;
     @Nullable
     private Drawable originalPanelBackground;
-    /** Copy of the app's entity-coloured lyrics panel background, kept across fullscreen. */
+    /** Copy of the app's entity-colored lyrics panel background, kept across fullscreen. */
     @Nullable
     private Drawable entityPanelBackground;
-    private int originalDynamicBackgroundVisibility = View.GONE;
     @Nullable
     private LinearLayout splitRoot;
     @Nullable
@@ -242,13 +241,10 @@ final class LyricsFullscreenController {
 
     void onDetached() {
         if (!isFullscreen) return;
-        setSystemBarsHidden(false);
-        if (splitActive) setSplitActive(false);
-        applyControlButtonsForSplit(false);
         isFullscreen = false;
-        LyricsColors.applyFullscreenOverride(null);
         originalParent = null;
         originalParams = null;
+        restorePanelAfterFullscreen();
     }
 
     void onLyricsChanged() {
@@ -296,7 +292,6 @@ final class LyricsFullscreenController {
         originalParams = panel.getLayoutParams();
         originalPanelBackground = panel.getBackground();
         entityPanelBackground = findEntityPanelBackground(parent);
-        originalDynamicBackgroundVisibility = panel.getDynamicBackgroundVisibility();
         parent.removeView(panel);
         ViewGroup content = activity.findViewById(android.R.id.content);
         content.addView(panel, new FrameLayout.LayoutParams(
@@ -325,6 +320,9 @@ final class LyricsFullscreenController {
         isFullscreen = false;
         ViewGroup content = (ViewGroup) panel.getParent();
         if (content != null) content.removeView(panel);
+        originalParent = null;
+        originalParams = null;
+        restorePanelAfterFullscreen();
         if (restoreParent != null && restoreParams != null) {
             try {
                 int index = Math.min(restoreIndex, restoreParent.getChildCount());
@@ -335,24 +333,25 @@ final class LyricsFullscreenController {
         }
         if (panel.getParent() != null) {
             LyricsPanelInstaller.updateKeepScreenOnAfterReparent(panel);
+            panel.syncOverlay();
         }
-        originalParent = null;
-        originalParams = null;
-        panel.setBackground(originalPanelBackground);
-        panel.setDynamicBackgroundVisibility(originalDynamicBackgroundVisibility);
-        originalPanelBackground = null;
-        entityPanelBackground = null;
-        LyricsColors.applyFullscreenOverride(null);
-        panel.applyLyricColors();
-        applyCoverInfoColors();
-        applyButtonLook();
-        panel.restoreButtonRowAfterFullscreen();
-        setSystemBarsHidden(false);
-        applyLayout();
         panel.recenterOnCurrentLineAfterLayout();
     }
 
-    /** Copies the entity-coloured background of the app panel this view is installed into. */
+    private void restorePanelAfterFullscreen() {
+        panel.setBackground(originalPanelBackground);
+        originalPanelBackground = null;
+        entityPanelBackground = null;
+        applyLayout();
+        panel.restoreButtonRowAfterFullscreen();
+        setSystemBarsHidden(false);
+        panel.applyBackground();
+        panel.applyTextColorForCurrentState();
+        applyCoverInfoColors();
+        applyButtonLook();
+    }
+
+    /** Copies the entity-colored background of the app panel this view is installed into. */
     @Nullable
     private static Drawable findEntityPanelBackground(View view) {
         View current = view;
@@ -377,26 +376,27 @@ final class LyricsFullscreenController {
         if (!isFullscreen) {
             return;
         }
-        if (!Settings.LYRICS_DYNAMIC_BACKGROUND.get()) {
+        panel.setDynamicBackgroundFullscreen(true);
+        Bitmap artwork = LyricsManager.getInstance().getCurrentArtworkBitmap();
+        Bitmap photo = LyricsBackgroundStyle.getCachedSurfacePhoto(panel.getContext(), true);
+        boolean showBlurMesh = LyricsBackgroundStyle.usesSurfaceBlurMeshFallback(true, artwork, photo);
+        if (showBlurMesh) {
             // Fullscreen reparents the panel to the content view, losing the app panel that
-            // carried the entity colour. Reuse the colour captured on entry, not the Morphe
-            // theme colour, which is black by default and was the reason this stayed black.
+            // carried the entity color. Reuse the color captured on entry, not the Morphe
+            // theme color, which is black by default and was the reason this stayed black.
             panel.setBackground(entityPanelBackground != null
                     ? entityPanelBackground
                     : LyricsBackgroundStyle.createThemeBackground());
+            panel.setDynamicBackgroundVisibility(
+                    LyricsBackgroundStyle.shouldShowSurfaceDynamicBlur(true, photo)
+                            ? View.VISIBLE : View.GONE);
+        } else {
+            panel.setBackground(LyricsBackgroundStyle.createSurfaceBackground(true, artwork, photo));
             panel.setDynamicBackgroundVisibility(View.GONE);
-            return;
         }
-        Bitmap artwork = LyricsManager.getInstance().getCurrentArtworkBitmap();
-        Bitmap photo = panel.getCustomBackgroundPhoto();
-        panel.setBackground(LyricsBackgroundStyle.createBackground(artwork, photo));
-        // Cover / colour / photo replace the blurred mesh; blur keeps it visible.
-        panel.setDynamicBackgroundVisibility(
-                LyricsBackgroundStyle.savedMode() == LyricsShareCardRenderer.BackgroundMode.BLUR_MESH
-                        ? View.VISIBLE : View.GONE);
     }
 
-    /** Landscape cover labels follow the same text colour as the lyrics. */
+    /** Landscape cover labels follow the same text color as the lyrics. */
     private void applyCoverInfoColors() {
         int color = LyricsColors.lineTextColor() | 0xFF000000;
         titleView.setTextColor(color);
@@ -415,10 +415,17 @@ final class LyricsFullscreenController {
         return Settings.LYRICS_FULLSCREEN_LANDSCAPE_COVER.get();
     }
 
-    private void applyTextColorOverride() {
-        LyricsColors.applyFullscreenOverride(LyricsTextColor.resolve(
-                Settings.LYRICS_TEXT_COLOR_SLOT.get(),
-                Settings.LYRICS_FULLSCREEN_TEXT_COLOR.get()));
+    void applyTextColorOverride() {
+        LyricsColors.applyFullscreenOverride(LyricsBackgroundStyle.resolveSurfaceTextColor(true));
+    }
+
+    void applyChromeColors() {
+        applyCoverInfoColors();
+        if (splitActive && coverEnabled()) {
+            applyCoverStyle();
+        }
+        // The fullscreen button belongs to this controller, so applyLyricColors cannot reach it.
+        applyButtonLook();
     }
 
     void applyTextColorSetting() {
@@ -427,12 +434,7 @@ final class LyricsFullscreenController {
         }
         applyTextColorOverride();
         panel.applyLyricColors();
-        applyCoverInfoColors();
-        if (splitActive && coverEnabled()) {
-            applyCoverStyle();
-        }
-        // The fullscreen button belongs to this controller, so applyLyricColors cannot reach it.
-        applyButtonLook();
+        applyChromeColors();
     }
 
     private void cycleCoverStyle() {
@@ -675,7 +677,7 @@ final class LyricsFullscreenController {
             detach(artistView);
             final boolean withCover = coverEnabled();
             if (withCover) {
-                FrameLayout pane = new FrameLayout(panel.getContext());
+                CoverPane pane = new CoverPane(panel.getContext());
                 pane.setOnTouchListener(coverTouchListener);
                 LinearLayout coverStack = new LinearLayout(panel.getContext());
                 coverStack.setOrientation(LinearLayout.VERTICAL);
@@ -774,6 +776,7 @@ final class LyricsFullscreenController {
             splitRoot = null;
         }
         splitActive = active;
+        panel.onContainerGeometryChanged();
     }
 
     /** Reserves the edges the system says are occupied by a cutout, and keeps text off the
@@ -796,6 +799,7 @@ final class LyricsFullscreenController {
         final int rightPadding = Math.max(Dim.dp16, safeRight + Dim.dp8);
         if (lyricsPane.getPaddingLeft() != leftPadding || lyricsPane.getPaddingRight() != rightPadding) {
             lyricsPane.setPadding(leftPadding, 0, rightPadding, 0);
+            panel.onContainerGeometryChanged();
         }
     }
 
@@ -844,8 +848,7 @@ final class LyricsFullscreenController {
     }
 
     private void updateArtwork() {
-        Bitmap artwork = LyricsManager.getInstance().getCurrentArtworkBitmap();
-        shownArtwork = artwork;
+        shownArtwork = LyricsManager.getInstance().getCurrentArtworkBitmap();
         applyCoverStyle();
     }
 
@@ -864,7 +867,8 @@ final class LyricsFullscreenController {
         artworkView.setImageDrawable(drawable);
         stopCoverStyleAnimator();
         boolean plainStyle = CoverStyleConfig.DEFAULT_STYLE.equals(Settings.LYRICS_COVER_STYLE.get());
-        if (plainStyle != (animatedArtworkView != null)) {
+        boolean hasAnimatedOverlay = animatedArtworkView != null;
+        if (plainStyle != hasAnimatedOverlay) {
             bindArtworkOverlay();
         }
         if (drawable.spins()) {
@@ -923,7 +927,7 @@ final class LyricsFullscreenController {
     }
 
     private void scheduleCoverSpinPoller() {
-        if (coverStyleAnimator == null || artworkView == null) {
+        if (coverStyleAnimator == null) {
             return;
         }
         coverSpinPoller = new Runnable() {
@@ -938,16 +942,14 @@ final class LyricsFullscreenController {
                 } else if (!playing && !coverStyleAnimator.isPaused()) {
                     coverStyleAnimator.pause();
                 }
-                if (artworkView != null) {
-                    artworkView.postDelayed(this, 200);
-                }
+                artworkView.postDelayed(this, 200);
             }
         };
         artworkView.postDelayed(coverSpinPoller, 200);
     }
 
     private void stopCoverStyleAnimator() {
-        if (coverSpinPoller != null && artworkView != null) {
+        if (coverSpinPoller != null) {
             artworkView.removeCallbacks(coverSpinPoller);
         }
         coverSpinPoller = null;

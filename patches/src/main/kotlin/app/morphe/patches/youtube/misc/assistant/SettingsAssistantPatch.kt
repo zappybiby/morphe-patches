@@ -11,7 +11,7 @@ import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.patch.patch
 import app.morphe.patches.shared.misc.assistant.SETTINGS_ASSISTANT_EXTENSION_CLASS
 import app.morphe.patches.shared.misc.assistant.settingsAssistantManifestPatch
-import app.morphe.patches.shared.misc.settings.preference.SwitchPreference
+import app.morphe.patches.shared.misc.settings.preference.ListPreference
 import app.morphe.patches.shared.misc.settings.preference.noTitleUnsortedPreferenceCategory
 import app.morphe.patches.youtube.misc.settings.PreferenceScreen
 import app.morphe.patches.youtube.misc.settings.settingsPatch
@@ -25,8 +25,7 @@ private const val EXTENSION_CLASS = "Lapp/morphe/extension/youtube/settings/assi
 val settingsAssistantPatch = patch(
     name = "Settings assistant",
     description = "Adds AI search to the settings search: describe what you want to do, " +
-            "and on-device Gemini Nano or a downloaded AI model finds the settings.",
-    default = true
+            "and on-device Gemini Nano or a downloaded AI model finds the settings."
 ) {
     compatibleWith(COMPATIBILITY_YOUTUBE)
 
@@ -42,10 +41,9 @@ val settingsAssistantPatch = patch(
 
         PreferenceScreen.MORPHE_SETTINGS.addPreferences(
             noTitleUnsortedPreferenceCategory(
-                SwitchPreference(
-                    key = "morphe_settings_ai_search",
-                    summary = true,
-                    tag = "app.morphe.extension.assistant.AiSearchSwitchPreference"
+                ListPreference(
+                    key = "morphe_settings_ai_search_type",
+                    tag = "app.morphe.extension.assistant.AiSearchTypePreference"
                 )
             )
         )

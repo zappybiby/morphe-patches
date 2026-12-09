@@ -26,12 +26,19 @@ import app.morphe.patches.shared.layout.theme.lithoColorHookPatch
 import app.morphe.patches.shared.layout.theme.lithoDrawableColorHook
 import app.morphe.patches.shared.misc.fix.proto.fixProtoLibraryPatch
 import app.morphe.patches.shared.misc.fix.proto.parseByteArrayMethodRef
+import app.morphe.patches.shared.misc.settings.preference.ListPreference
 import app.morphe.patches.shared.misc.settings.preference.NonInteractivePreference
 import app.morphe.patches.shared.misc.settings.preference.PreferenceScreenPreference
 import app.morphe.patches.shared.misc.settings.preference.SwitchPreference
 import app.morphe.patches.youtube.layout.sponsorblock.ControlsOverlayFingerprint
 import app.morphe.patches.youtube.layout.theme.MainActivityOnCreateFingerprint
 import app.morphe.patches.youtube.misc.extension.sharedExtensionPatch
+import app.morphe.patches.youtube.misc.navigation.EXTENSION_BROWSE_PAGE_INTERFACE
+import app.morphe.patches.youtube.misc.navigation.addBrowsePageHook
+import app.morphe.patches.youtube.misc.navigation.addBrowseViewHook
+import app.morphe.patches.youtube.misc.navigation.addSearchResultsHook
+import app.morphe.patches.youtube.misc.navigation.browseIdHookPatch
+import app.morphe.patches.youtube.misc.navigation.navigationBarHookPatch
 import app.morphe.patches.youtube.misc.playservice.is_21_02_or_greater
 import app.morphe.patches.youtube.misc.playservice.is_21_03_or_greater
 import app.morphe.patches.youtube.misc.playservice.is_21_12_or_greater
@@ -66,6 +73,9 @@ private const val EXTENSION_SHORTS_AMBIENT_COLORS_CLASS =
 private const val EXTENSION_ENHANCED_AMBIENT_MODE_CLASS =
     "Lapp/morphe/extension/youtube/ambientlight/AmbientLightController;"
 
+private const val EXTENSION_PAGE_AMBIENT_COLORS_CLASS =
+    "Lapp/morphe/extension/youtube/ambientlight/PageAmbientColors;"
+
 /**
  * `disableAmbientMode(true)` returns true if ambient mode is not disabled in the Morphe settings.
  */
@@ -90,7 +100,7 @@ private const val DEFAULT_CINEMATIC_CONTAINER_RENDERER =
 
 val ambientModePatch = patch(
     name = "Ambient mode",
-    description = "Adds Enhanced Ambient mode, Shorts ambient mode, and options to force Ambient mode on, bypass its power saving restrictions, and disable it entirely or in fullscreen.",
+    description = "Adds Enhanced Ambient mode, Shorts ambient mode, ambient colors for the home page and channel pages, and options to force Ambient mode on, bypass its power saving restrictions, and disable it entirely or in fullscreen.",
 ) {
     dependsOn(
         settingsPatch,
@@ -99,6 +109,8 @@ val ambientModePatch = patch(
         fixProtoLibraryPatch,
         playerTypeHookPatch,
         videoInformationPatch,
+        browseIdHookPatch,
+        navigationBarHookPatch,
         lithoColorHookPatch { is_21_30_or_greater },
     )
 
@@ -111,18 +123,19 @@ val ambientModePatch = patch(
                 sorting = PreferenceScreenPreference.Sorting.UNSORTED,
                 preferences = setOf(
                     SwitchPreference("morphe_enhanced_ambient_mode", summary = true),
+                    ListPreference("morphe_enhanced_ambient_mode_placement"),
                     NonInteractivePreference(
                         key = "morphe_enhanced_ambient_mode_strength",
                         tag = "app.morphe.extension.shared.settings.preference.SeekBarPreference",
                         selectable = true
                     ),
                     NonInteractivePreference(
-                        key = "morphe_enhanced_ambient_mode_smoothing",
+                        key = "morphe_enhanced_ambient_mode_blur",
                         tag = "app.morphe.extension.shared.settings.preference.SeekBarPreference",
                         selectable = true
                     ),
                     NonInteractivePreference(
-                        key = "morphe_enhanced_ambient_mode_blur",
+                        key = "morphe_enhanced_ambient_mode_smoothing",
                         tag = "app.morphe.extension.shared.settings.preference.SeekBarPreference",
                         selectable = true
                     ),
@@ -134,6 +147,7 @@ val ambientModePatch = patch(
                         selectable = true
                     ),
                     SwitchPreference("morphe_shorts_ambient_mode", summary = true),
+                    SwitchPreference("morphe_interface_ambient_colors", summary = true),
                     SwitchPreference("morphe_bypass_ambient_mode_restrictions", summary = true),
                     SwitchPreference("morphe_disable_ambient_mode"),
                     SwitchPreference("morphe_disable_fullscreen_ambient_mode"),
@@ -192,6 +206,17 @@ val ambientModePatch = patch(
             0,
             "invoke-static { }, $EXTENSION_SHORTS_AMBIENT_COLORS_CLASS->initialize()V"
         )
+
+        //
+        // Interface ambient colors (home feeds and channel pages).
+        //
+        addBrowsePageHook(
+            "$EXTENSION_PAGE_AMBIENT_COLORS_CLASS->setBrowsePage(${EXTENSION_BROWSE_PAGE_INTERFACE}Ljava/lang/String;)V"
+        )
+        addBrowseViewHook(
+            "$EXTENSION_PAGE_AMBIENT_COLORS_CLASS->onBrowseViewCreated(${EXTENSION_BROWSE_PAGE_INTERFACE}Landroid/view/View;)V"
+        )
+        addSearchResultsHook("$EXTENSION_PAGE_AMBIENT_COLORS_CLASS->clearBrowseId()V")
 
         //
         // Bypass ambient mode restrictions.
