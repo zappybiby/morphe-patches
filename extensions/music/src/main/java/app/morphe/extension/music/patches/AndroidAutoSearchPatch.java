@@ -34,6 +34,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.ResultCategory;
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.SearchResult;
@@ -78,6 +79,9 @@ public final class AndroidAutoSearchPatch {
     private static final String ANDROID_AUTO_PACKAGE = "com.google.android.projection.gearhead";
     private static final String GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox";
     private static final String ANY_MEDIA_TYPE = "vnd.android.cursor.item/*";
+    private static final Pattern SPOKEN_MORPHE_SUFFIX = Pattern.compile(
+            " (?:on )?(?:(?:yt )?music )?mor(?:ph?|[bf])[ey]?(?: (?:yt )?music)?",
+            Pattern.CASE_INSENSITIVE);
     private static final long TYPING_DELAY_MS = 250;
     @Nullable
     private static SearchLoad pendingSearch;
@@ -172,12 +176,13 @@ public final class AndroidAutoSearchPatch {
 
     static boolean matchesSongTitle(SearchResult result, String title) {
         if (result.topResult() || result.title().equalsIgnoreCase(title)) return true;
-        // Gemini can append the app name to the title and artist, sometimes transcribed as Morph.
         for (String detail : result.subtitle().split(" • ")) {
             String titleAndArtist = result.title() + " " + detail.trim();
-            if (titleAndArtist.equalsIgnoreCase(title)
-                    || (titleAndArtist + " Morphe").equalsIgnoreCase(title)
-                    || (titleAndArtist + " Morph").equalsIgnoreCase(title)) return true;
+            int artistEnd = titleAndArtist.length();
+            if (!title.regionMatches(true, 0, titleAndArtist, 0, artistEnd)) continue;
+            // Match only the words after the full artist name so names ending in Music still work.
+            if (artistEnd == title.length() || SPOKEN_MORPHE_SUFFIX.matcher(title)
+                    .region(artistEnd, title.length()).matches()) return true;
         }
         return false;
     }
