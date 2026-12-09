@@ -17,13 +17,12 @@ import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.addInstructionsAtControlFlowLabel
 import app.morphe.patcher.util.addPatchInterface
 import app.morphe.patcher.util.cloneMutable
+import app.morphe.patcher.util.findInstructionIndicesReversedOrThrow
 import app.morphe.patcher.util.getReference
 import app.morphe.patcher.util.registersUsed
 import app.morphe.patches.music.interaction.jam.implementsType
-import app.morphe.util.findInstructionIndicesReversedOrThrow
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
-import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
@@ -145,12 +144,13 @@ private fun hookVoicePlayback() {
     val search = PlayFromSearchFingerprint.method
     val (resolveSearchCaller, searchCallerResult, readCallerPackage) = PlayFromSearchFingerprint.instructionMatches
     val callerResolver = resolveSearchCaller.getMethodCalled()
+    val callerType = callerResolver.returnType
     val callerField = readCallerPackage.fieldReference
-    check(callerField.definingClass == callerResolver.returnType)
+    check(callerField.definingClass == callerType)
 
     val packageNameField = mediaBrowserPackageNameFingerprint(callerField.type)
         .instructionMatches.first().fieldReference
-    mutableClassDefBy(callerField.definingClass).addPatchInterface(
+    mutableClassDefBy(callerType).addPatchInterface(
         PLAYBACK_CALLER, "patch_packageName", """
             iget-object v0, p0, $callerField
             iget-object v0, v0, $packageNameField
@@ -171,10 +171,11 @@ private fun hookVoicePlayback() {
             parameters = search.parameters + ImmutableMethodParameter(PLAYBACK_CALLER, null, null),
             additionalRegisters = 1,
         )
+        // Adding the caller parameter can insert register moves before the copied instructions.
         val callerIndex = fallback.findInstructionIndicesReversedOrThrow(methodCall(callerResolver)).single()
-        val register = fallback.getInstruction<OneRegisterInstruction>(callerIndex + 1).registerA
+        val (register) = fallback.getInstruction(callerIndex + 1).registersUsed
         fallback.replaceInstruction(callerIndex, "move-object/from16 v$register, p3")
-        fallback.replaceInstruction(callerIndex + 1, "check-cast v$register, ${callerResolver.returnType}")
+        fallback.replaceInstruction(callerIndex + 1, "check-cast v$register, $callerType")
         methods.add(fallback)
     }
 
