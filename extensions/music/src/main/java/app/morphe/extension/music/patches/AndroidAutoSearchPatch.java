@@ -10,6 +10,7 @@ package app.morphe.extension.music.patches;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.BACKGROUND_EXECUTOR;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.DEADLINE_MS;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.createPlayableSearchResults;
+import static app.morphe.extension.music.patches.AndroidAutoPatch.createPlaylistMediaId;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.isAndroidAutoConnected;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.mainHandler;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.playbackMediaId;
@@ -78,6 +79,7 @@ public final class AndroidAutoSearchPatch {
     }
 
     private static final String GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox";
+    private static final String LIKED_MUSIC_PLAYLIST_ID = "LM";
     // Gemini can send the generic media focus for a song request.
     private static final String ANY_MEDIA_TYPE = "vnd.android.cursor.item/*";
     // Gemini can leave the app name in the query, as in "Beat It Michael Jackson Morph".
@@ -144,6 +146,12 @@ public final class AndroidAutoSearchPatch {
                                       CompletableFuture<String> result) {
         if (result.isDone() || client != phoneSearchClient) return;
         try {
+            // Gemini uses both names for the signed-in account's Liked Music playlist.
+            if ((search.category() == null || search.category() == ResultCategory.PLAYLISTS)
+                    && (search.matchesText("liked songs") || search.matchesText("liked music"))) {
+                result.complete(createPlaylistMediaId(LIKED_MUSIC_PLAYLIST_ID));
+                return;
+            }
             var request = client.patch_search(search.query(), false, null, BACKGROUND_EXECUTOR);
             result.whenComplete((ignored, error) -> request.cancel(true));
             request.addListener(() -> {
