@@ -170,11 +170,14 @@ public final class AndroidAutoSearchPatch {
         return null;
     }
 
-    private static boolean matchesSongTitle(SearchResult result, String title) {
+    static boolean matchesSongTitle(SearchResult result, String title) {
         if (result.topResult() || result.title().equalsIgnoreCase(title)) return true;
-        // Gemini can put the title and artist together in the query without extras.
+        // Gemini can append the app name to the title and artist, sometimes transcribed as Morph.
         for (String detail : result.subtitle().split(" • ")) {
-            if ((result.title() + " " + detail.trim()).equalsIgnoreCase(title)) return true;
+            String titleAndArtist = result.title() + " " + detail.trim();
+            if (titleAndArtist.equalsIgnoreCase(title)
+                    || (titleAndArtist + " Morphe").equalsIgnoreCase(title)
+                    || (titleAndArtist + " Morph").equalsIgnoreCase(title)) return true;
         }
         return false;
     }
