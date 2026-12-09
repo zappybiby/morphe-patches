@@ -10,13 +10,19 @@ package app.morphe.extension.music.patches;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.BACKGROUND_EXECUTOR;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.DEADLINE_MS;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.createPlayableSearchResults;
+import static app.morphe.extension.music.patches.AndroidAutoPatch.isAndroidAutoConnected;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.mainHandler;
+import static app.morphe.extension.music.patches.AndroidAutoPatch.playbackMediaId;
 
+import android.os.Bundle;
+import android.provider.MediaStore;
 import android.support.v4.media.MediaBrowserCompat;
+import android.text.TextUtils;
 
 import androidx.annotation.Nullable;
 
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.MessageLite;
 
 import java.lang.ref.WeakReference;
@@ -28,7 +34,9 @@ import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
+import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.ResultCategory;
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.SearchResult;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
@@ -58,6 +66,30 @@ public final class AndroidAutoSearchPatch {
         void patch_deliverSearchResults(@Nullable List<MediaBrowserCompat.MediaItem> playableResults);
     }
 
+    /** The caller context YTM resolved during the media session callback. */
+    public interface PlaybackCaller {
+        /** Supplies the package name for the Google app caller check. */
+        @Nullable
+        String patch_packageName();
+    }
+
+    /** Native YTM playback entry points available once the catalog lookup finishes. */
+    public interface VoicePlayback {
+        /** Reuses the captured caller after the original media session callback returns. */
+        void patch_playOriginalSearch(@Nullable String query, @Nullable Bundle extras, PlaybackCaller caller);
+
+        /** Plays a catalog result through the same YTM callback as an Android Auto song tap. */
+        void patch_playSearchResult(String mediaId, @Nullable Bundle extras);
+    }
+
+    private static final String GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox";
+    // Gemini can send the generic media focus for a song request.
+    private static final String ANY_MEDIA_TYPE = "vnd.android.cursor.item/*";
+    // Gemini can leave the app name in the query, as in "Beat It Michael Jackson Morph".
+    // Use this pattern only when comparing the query with a catalog result.
+    private static final Pattern SPOKEN_MORPHE_SUFFIX = Pattern.compile(
+            " (?:on )?(?:(?:yt )?music )?mor(?:ph?|[bf])[ey]?(?: (?:yt )?music)?",
+            Pattern.CASE_INSENSITIVE);
     private static final long TYPING_DELAY_MS = 250;
     @Nullable
     private static SearchLoad pendingSearch;
@@ -70,6 +102,109 @@ public final class AndroidAutoSearchPatch {
     /** Injection point. Saves YTM's search client when its Android Auto service starts. */
     public static void setPhoneSearchClient(@Nullable PhoneSearchClient client) {
         phoneSearchClient = client;
+    }
+
+    // Voice playback
+
+    /**
+     * Uses YTM's phone catalog for playback requests the Google app sends during Android Auto projection.
+     * Gemini has already chosen the player when this hook receives the search text.
+     *
+     * @return true if the patch takes over playback, or false to continue YTM's original search.
+     */
+    public static boolean playFromSearch(VoicePlayback playback, @Nullable String query,
+                                         @Nullable Bundle extras, PlaybackCaller caller) {
+        PhoneSearchClient client = phoneSearchClient;
+        if (client == null || !GOOGLE_APP_PACKAGE.equals(caller.patch_packageName())
+                || !isAndroidAutoConnected()) return false;
+
+        Bundle searchExtras = extras == null ? Bundle.EMPTY : extras;
+        String focus = searchExtras.getString(MediaStore.EXTRA_MEDIA_FOCUS);
+        if (!TextUtils.isEmpty(focus) && !MediaStore.Audio.Media.ENTRY_CONTENT_TYPE.equals(focus)
+                && !ANY_MEDIA_TYPE.equals(focus)) return false;
+
+        String title = searchExtras.getString(MediaStore.EXTRA_MEDIA_TITLE);
+        String catalogQuery = query;
+        if (!TextUtils.isEmpty(title)) {
+            String artist = searchExtras.getString(MediaStore.EXTRA_MEDIA_ARTIST);
+            catalogQuery = TextUtils.isEmpty(artist) ? title : title + " " + artist;
+        }
+        if (catalogQuery == null || catalogQuery.trim().isEmpty()) return false;
+
+        String searchQuery = catalogQuery.trim();
+        String requestedTitle = TextUtils.isEmpty(title) ? searchQuery : title;
+        Bundle playbackExtras = extras == null ? null : new Bundle(extras);
+        var song = new CompletableFuture<String>();
+        Runnable timeout = () -> song.complete(null);
+        mainHandler.postDelayed(timeout, DEADLINE_MS);
+        song.whenCompleteAsync((mediaId, error) -> {
+            mainHandler.removeCallbacks(timeout);
+            if (client != phoneSearchClient) return;
+            if (error != null) Logger.printException(() -> "Could not resolve Android Auto voice search", error);
+            try {
+                if (mediaId == null) {
+                    playback.patch_playOriginalSearch(query, playbackExtras, caller);
+                } else {
+                    playback.patch_playSearchResult(mediaId, playbackExtras);
+                }
+            } catch (Exception ex) {
+                Logger.printException(() -> "Could not play Android Auto voice search result", ex);
+            }
+        }, Utils::runOnMainThread);
+        BACKGROUND_EXECUTOR.execute(() -> searchSong(client, searchQuery, requestedTitle, song));
+        return true;
+    }
+
+    /**
+     * Reuses the phone catalog client that serves typed Android Auto searches.
+     * The native reply and the deadline complete the same future, so only one decides playback.
+     */
+    private static void searchSong(PhoneSearchClient client, String query, String title,
+                                   CompletableFuture<String> song) {
+        if (song.isDone() || client != phoneSearchClient) return;
+        try {
+            var request = client.patch_search(query, false, null, BACKGROUND_EXECUTOR);
+            song.whenComplete((ignored, error) -> request.cancel(true));
+            request.addListener(() -> {
+                if (song.isDone()) return;
+                try {
+                    song.complete(findSongMediaId(request.get(), title));
+                } catch (Exception ex) {
+                    song.completeExceptionally(ex);
+                }
+            }, BACKGROUND_EXECUTOR);
+        } catch (Exception ex) {
+            song.completeExceptionally(ex);
+        }
+    }
+
+    /**
+     * The phone catalog returns YTM playback commands. Encode the chosen song's command
+     * in the same media ID format used for a tap on an Android Auto result.
+     */
+    @Nullable
+    private static String findSongMediaId(PhoneSearchResponse response, String title) throws InvalidProtocolBufferException {
+        var contents = SearchResponse.parseFrom(response.patch_getResponse().toByteArray()).getContents();
+        for (SearchResult result : AndroidAutoSearchResponseParser.parseSearchResults(contents, false)) {
+            if (result.category() != ResultCategory.SONGS || !matchesSongTitle(result, title)) continue;
+            String mediaId = playbackMediaId(result.playCommandBytes(), result.preservePlaybackCommand());
+            if (mediaId != null) return mediaId;
+        }
+        return null;
+    }
+
+    /** Gemini can put the title and artist together in a single search query. */
+    static boolean matchesSongTitle(SearchResult result, String title) {
+        if (result.topResult() || result.title().equalsIgnoreCase(title)) return true;
+        for (String detail : result.subtitle().split(" • ")) {
+            String titleAndArtist = result.title() + " " + detail.trim();
+            int artistEnd = titleAndArtist.length();
+            if (!title.regionMatches(true, 0, titleAndArtist, 0, artistEnd)) continue;
+            // Compare the app name only after the full title and artist match, so names ending in Music still work.
+            if (artistEnd == title.length() || SPOKEN_MORPHE_SUFFIX.matcher(title)
+                    .region(artistEnd, title.length()).matches()) return true;
+        }
+        return false;
     }
 
     /** Injection point. Gives YTM-handled searches a deadline so an offline request cannot keep loading indefinitely. */
