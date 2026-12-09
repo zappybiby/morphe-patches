@@ -698,7 +698,7 @@ internal fun mediaBrowserPackageNameFingerprint(type: String) = Fingerprint(
 
 // Android Auto search
 
-/** Includes the caller lookup so the hook can pass YTM's resolved controller to the extension. */
+/** Anchors on the onPlayFromSearch log and captures the caller lookup that precedes it. */
 internal object PlayFromSearchFingerprint : Fingerprint(
     returnType = "V",
     parameters = listOf("Ljava/lang/String;", "Landroid/os/Bundle;"),
@@ -710,7 +710,7 @@ internal object PlayFromSearchFingerprint : Fingerprint(
     )
 )
 
-/** Finds the sibling callback that accepts the encoded media ID from an Android Auto search result. */
+/** Finds the callback on the same media session that plays an encoded Android Auto media ID. */
 internal object PlayFromMediaIdFingerprint : Fingerprint(
     classFingerprint = PlayFromSearchFingerprint,
     returnType = "V",

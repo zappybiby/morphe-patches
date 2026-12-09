@@ -42,8 +42,8 @@ import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.innertube.BrowseResponseOuterClass.SearchResponse;
 
 /**
- * Supplies playable phone search results while retaining YTM's local Library search and caller checks.
- * Delays query submission by 250 ms so further typing can replace it.
+ * Uses YTM's phone catalog for typed search and voice playback in Android Auto.
+ * Typed searches keep YTM's local Library path and delay catalog requests by 250 ms.
  */
 @SuppressWarnings("unused")
 public final class AndroidAutoSearchPatch {
@@ -65,25 +65,25 @@ public final class AndroidAutoSearchPatch {
         void patch_deliverSearchResults(@Nullable List<MediaBrowserCompat.MediaItem> playableResults);
     }
 
-    /** The caller context YTM resolved during the media session callback. */
+    /** Bridge to YTM's resolved media session caller. */
     public interface PlaybackCaller {
-        /** Supplies the package name for the Google app caller check. */
+        /** Returns the resolved package name, if available. */
         @Nullable
         String patch_packageName();
     }
 
-    /** Native YTM playback entry point available once the catalog lookup finishes. */
+    /** Bridge used to start native playback after a voice search resolves. */
     public interface VoicePlayback {
-        /** Plays a catalog result through the same YTM callback as a tap on an Android Auto result. */
+        /** Plays the media ID with the extras from the original search request. */
         void patch_playSearchResult(String mediaId, @Nullable Bundle extras);
     }
 
     private static final String GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox";
+    // YTM resolves this playlist ID for the current account.
     private static final String LIKED_MUSIC_PLAYLIST_ID = "LM";
-    // Gemini can send the generic media focus for a song request.
+    // Generic media focus leaves the requested media type unspecified.
     private static final String ANY_MEDIA_TYPE = "vnd.android.cursor.item/*";
-    // Gemini can leave the app name in the query, as in "Beat It Michael Jackson Morph".
-    // Use this pattern only when comparing the query with a catalog result.
+    // Gemini can leave the spoken app name at the end of the query.
     private static final Pattern SPOKEN_MORPHE_SUFFIX = Pattern.compile(
             " (?:on )?(?:(?:yt )?music )?mor(?:ph?|[bf])[ey]?(?: (?:yt )?music)?",
             Pattern.CASE_INSENSITIVE);
@@ -104,10 +104,10 @@ public final class AndroidAutoSearchPatch {
     // Voice playback
 
     /**
-     * Uses YTM's phone catalog for playback requests the Google app sends during Android Auto projection.
-     * Gemini has already chosen the player when this hook receives the search text.
+     * Handles the Google app's search during Android Auto projection, after the app has chosen this player.
+     * The lookup runs off the main thread.
      *
-     * @return true if the patch takes over playback, or false to continue YTM's original search.
+     * @return true to consume the request, or false to continue YTM's search.
      */
     public static boolean playFromSearch(VoicePlayback playback, @Nullable String query,
                                          @Nullable Bundle extras, PlaybackCaller caller) {
@@ -117,7 +117,7 @@ public final class AndroidAutoSearchPatch {
         VoiceSearch search = VoiceSearch.from(query, extras == null ? Bundle.EMPTY : extras);
         if (search == null || search.query().isEmpty()) return false;
         PhoneSearchClient client = phoneSearchClient;
-        // A named search must not fall back to a different item while the catalog is unavailable.
+        // Consume the request while the catalog is unavailable to avoid playing an unrelated result.
         if (client == null) return true;
 
         Bundle playbackExtras = extras == null ? null : new Bundle(extras);
@@ -139,14 +139,14 @@ public final class AndroidAutoSearchPatch {
     }
 
     /**
-     * Reuses the phone catalog client that serves typed Android Auto searches.
-     * The native reply and the deadline complete the same future, so only one decides playback.
+     * Resolves the voice query to a native media ID. Completing the shared result cancels
+     * the catalog request, including when the deadline expires.
      */
     private static void searchCatalog(PhoneSearchClient client, VoiceSearch search,
                                       CompletableFuture<String> result) {
         if (result.isDone() || client != phoneSearchClient) return;
         try {
-            // Gemini uses both names for the signed-in account's Liked Music playlist.
+            // Gemini can send either name for the same library playlist.
             if ((search.category() == null || search.category() == ResultCategory.PLAYLISTS)
                     && (search.matchesText("liked songs") || search.matchesText("liked music"))) {
                 result.complete(createPlaylistMediaId(LIKED_MUSIC_PLAYLIST_ID));
@@ -169,8 +169,8 @@ public final class AndroidAutoSearchPatch {
     }
 
     /**
-     * Gemini can send the same query for a song and its album. If the strongest matches
-     * have different media types, the request contains no information to choose between them.
+     * Takes the first playable ID at the strongest rank. Every result at that rank contributes
+     * to the media type check, and a tie across types yields no ID.
      */
     @Nullable
     private static String findMediaId(List<SearchResult> results, VoiceSearch search) {
@@ -197,12 +197,16 @@ public final class AndroidAutoSearchPatch {
         return ambiguous ? null : mediaId;
     }
 
+    /** Ordered from weakest to strongest so match ranks can be compared directly. */
     private enum VoiceMatch { NONE, TITLE, TOP_TITLE, TITLE_AND_DETAIL, MEDIA_TYPE }
 
-    /** Media details supplied by the caller take precedence over the catalog's ranking. */
+    /** Holds the catalog query and the media details that a result must match. */
     private record VoiceSearch(String query, @Nullable ResultCategory category, String name,
                                String artist, String album) {
-        /** A generic focus can still include a song title, album, artist, or playlist. */
+        /**
+         * Uses the specific focus or infers the media type from the extras.
+         * @return the search to resolve, or null for an unsupported focus.
+         */
         @Nullable
         static VoiceSearch from(@Nullable String query, Bundle extras) {
             String rawQuery = query == null ? "" : query.trim();
@@ -223,7 +227,7 @@ public final class AndroidAutoSearchPatch {
                 if (!title.isEmpty()) category = ResultCategory.SONGS;
                 else if (!playlist.isEmpty()) category = ResultCategory.PLAYLISTS;
                 else if (!album.isEmpty()) category = ResultCategory.ALBUMS;
-                // With search text, the artist may qualify a song rather than name the requested item.
+                // An artist can qualify a song query, so infer an artist request only when the query is empty.
                 else if (!artist.isEmpty() && rawQuery.isEmpty()) category = ResultCategory.ARTISTS;
             }
             String name = category == null ? "" : switch (category) {
@@ -241,7 +245,7 @@ public final class AndroidAutoSearchPatch {
             return new VoiceSearch(searchQuery, category, name, requestedArtist, requestedAlbum);
         }
 
-        /** Require the supplied details even when YTM marks a different item as its top result. */
+        /** Ranks a candidate only if it matches the requested media type and any supplied details. */
         VoiceMatch match(SearchResult result) {
             if (category != null && category != result.category()) return VoiceMatch.NONE;
             String kind = switch (result.category()) {
@@ -257,7 +261,7 @@ public final class AndroidAutoSearchPatch {
             boolean artistMatches = artist.isEmpty()
                     || (result.category() == ResultCategory.ARTISTS && artist.equalsIgnoreCase(result.title()));
             boolean albumMatches = album.isEmpty();
-            // The catalog can break a tie between bare titles after the title has matched.
+            // Prefer a top result for a title match. A matched detail or media type ranks higher.
             VoiceMatch titleMatch = result.topResult() ? VoiceMatch.TOP_TITLE : VoiceMatch.TITLE;
             VoiceMatch match = name.isEmpty() ? matchQuery(result.title(), kind, titleMatch) : titleMatch;
             for (String entry : result.subtitle().split(" • ")) {
@@ -273,14 +277,14 @@ public final class AndroidAutoSearchPatch {
             return artistMatches && albumMatches ? match : VoiceMatch.NONE;
         }
 
-        /** A phrase like "The Daily podcast" identifies the media type when it matches the show title. */
+        /** Ranks a media type prefix or suffix above an otherwise exact match. */
         private VoiceMatch matchQuery(String text, String kind, VoiceMatch exact) {
             if (matchesText(kind + " " + text) || matchesText("the " + kind + " " + text)
                     || matchesText(text + " " + kind)) return VoiceMatch.MEDIA_TYPE;
             return matchesText(text) ? exact : VoiceMatch.NONE;
         }
 
-        /** Compare the app name only after the title and any artist have matched. */
+        /** Allows a spoken Morphe suffix only after the expected text matches exactly, ignoring case. */
         private boolean matchesText(String text) {
             return query.regionMatches(true, 0, text, 0, text.length())
                     && (text.length() == query.length()

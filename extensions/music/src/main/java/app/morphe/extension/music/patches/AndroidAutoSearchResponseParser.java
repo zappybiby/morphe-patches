@@ -108,9 +108,10 @@ final class AndroidAutoSearchResponseParser {
         ResultCategory(String titleResource) { this.titleResource = titleResource; }
     }
 
+    /** Keeps the catalog media type with the command so voice playback can reuse typed search results. */
     record SearchResult(String title, String subtitle, String artworkUrl, byte[] playCommandBytes,
                         boolean preservePlaybackCommand, ResultCategory category, boolean topResult) {
-        /** Keeps the Top result heading in Android Auto while preserving the actual media type for voice search. */
+        /** Uses the display flag to reproduce YTM's Top result section. */
         ResultCategory section() {
             return topResult ? ResultCategory.TOP_RESULT : category;
         }
@@ -234,6 +235,7 @@ final class AndroidAutoSearchResponseParser {
         addSearchResult(results, title, subtitle, artworkUrl, tapCommand, playCommand, category, true);
     }
 
+    /** Supplies ordered commands for uploaded albums and artists and for podcasts without a play action. */
     private static void addSearchResult(List<SearchResult> results, String title, String subtitle, String artworkUrl,
                                       ProtoMessage tapCommand, ProtoMessage playCommand,
                                       ResultCategory category, boolean groupAsTopResult) {

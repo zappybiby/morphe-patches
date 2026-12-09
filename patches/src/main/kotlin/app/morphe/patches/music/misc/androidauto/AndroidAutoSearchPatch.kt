@@ -39,7 +39,7 @@ private const val EXECUTOR = "Ljava/util/concurrent/Executor;"
 
 // region Phone search client and responses
 
-/** Uses YTM's phone search client for Android Auto's online searches. */
+/** Installs the phone catalog client bridge shared by Android Auto browse search and voice playback. */
 internal fun patchSearch() {
     val requestType = PhoneSearchRequestFingerprint.originalClassDef.type
     val phoneSearchSubmissionMethod = PhoneSearchSubmissionFingerprint.originalMethod
@@ -134,8 +134,8 @@ internal fun patchSearch() {
 // region Android Auto voice playback
 
 /**
- * YTM receives voice playback through the media session, separately from Android Auto's browse search.
- * Both paths can reuse the phone catalog client initialized by MusicBrowserService.
+ * Passes YTM's resolved caller to the extension during onPlayFromSearch.
+ * Exposes the native media ID callback so the extension can start playback after the search.
  */
 private fun hookVoicePlayback() {
     val search = PlayFromSearchFingerprint.method
@@ -163,7 +163,7 @@ private fun hookVoicePlayback() {
         VOICE_PLAYBACK, "patch_playSearchResult", PlayFromMediaIdFingerprint.method,
     )
 
-    // Hook YTM's onPlayFromSearch after it resolves the caller and before it starts the search.
+    // Use the package field's destination register before the original field read fills it.
     search.addInstructions(readCallerPackage.index, """
         invoke-static { p0, p1, p2, v$searchCallerRegister }, $SEARCH_PATCH_CLASS->playFromSearch(${VOICE_PLAYBACK}Ljava/lang/String;Landroid/os/Bundle;$PLAYBACK_CALLER)Z
         move-result v$packageRegister

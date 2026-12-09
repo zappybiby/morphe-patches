@@ -688,13 +688,13 @@ public final class AndroidAutoPatch {
         return NavigationEndpoint.newBuilder().setWatchPlaylistEndpoint(playlist).build().toByteArray();
     }
 
-    /** Android Auto can project while the phone remains in its normal UI mode. */
+    /** Makes YTM use its car browse path even when the phone keeps its normal UI mode. */
     public static int getAssistantBrowseUiMode(int uiMode) {
         return uiMode == Configuration.UI_MODE_TYPE_CAR || isAndroidAutoConnected()
                 ? Configuration.UI_MODE_TYPE_CAR : uiMode;
     }
 
-    /** The Google app also controls media on the phone, so check for active projection separately. */
+    /** Checks the connection provider for active projection independently of the media caller. */
     static boolean isAndroidAutoConnected() {
         try (Cursor cursor = Utils.getContext().getContentResolver().query(
                 CAR_CONNECTION_URI, CAR_CONNECTION_COLUMNS, null, null, null)) {
@@ -1260,15 +1260,17 @@ public final class AndroidAutoPatch {
         return items;
     }
 
-    /** @return the Auto media ID that plays this command, or null if the command cannot be played. */
+    /**
+     * Rebuilds eligible playlist commands from the playlist ID to play in order.
+     * @return the Auto media ID, or null if the command cannot be played.
+     */
     @Nullable
     static String playbackMediaId(byte[] playCommandBytes, boolean preserveCommand) {
         if (playCommandBytes.length > MAX_COMMAND_BYTES) return null;
         var playCommand = new ProtoMessage(playCommandBytes);
         if (!isPlayable(playCommand)) return null;
         String playlistId = playCommand.messageField(WATCH_PLAYLIST).stringField(PLAYLIST_ID);
-        // A menu's playlist action may shuffle; use ordered playback for albums and playlists.
-        // Preserve YTM's "Start radio" action, which plays a generated mix.
+        // Keep the original radio command so YTM plays the generated mix.
         if (!preserveCommand && !playlistId.isEmpty() && !playlistId.startsWith("RD")) {
             return createPlaylistMediaId(playlistId);
         }
@@ -1365,10 +1367,11 @@ public final class AndroidAutoPatch {
 
     // Search results
 
+    /** Groups playable results under their display headings and emits each media ID once. */
     static List<MediaBrowserCompat.MediaItem> createPlayableSearchResults(List<SearchResult> results) {
         PreparedItems playableResults = new PreparedItems(CONTENT_STYLE_LIST);
         Map<ResultCategory, List<SearchResult>> resultsByCategory = new LinkedHashMap<>();
-        // Order categories by their first result; keep each category together so Auto shows one heading.
+        // Show headings in the order their first results appear.
         for (var result : results) {
             resultsByCategory
                     .computeIfAbsent(result.section(), ignored -> new ArrayList<>())
