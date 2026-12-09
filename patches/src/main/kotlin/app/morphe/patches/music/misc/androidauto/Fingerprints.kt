@@ -698,6 +698,26 @@ internal fun mediaBrowserPackageNameFingerprint(type: String) = Fingerprint(
 
 // Android Auto search
 
+/** Anchors on the onPlayFromSearch log and captures the caller lookup that precedes it. */
+internal object PlayFromSearchFingerprint : Fingerprint(
+    returnType = "V",
+    parameters = listOf("Ljava/lang/String;", "Landroid/os/Bundle;"),
+    filters = listOf(
+        methodCall(parameters = listOf("Landroid/os/Bundle;", "Z"), returnType = "L"),
+        opcode(Opcode.MOVE_RESULT_OBJECT, location = MatchAfterImmediately()),
+        fieldAccess(opcode = Opcode.IGET_OBJECT, location = MatchAfterImmediately()),
+        string("MSC: onPlayFromSearch(). appPkg: '%s' query: '%s'", location = MatchAfterWithin(8))
+    )
+)
+
+/** Finds the callback on the same media session that plays an encoded Android Auto media ID. */
+internal object PlayFromMediaIdFingerprint : Fingerprint(
+    classFingerprint = PlayFromSearchFingerprint,
+    returnType = "V",
+    parameters = listOf("Ljava/lang/String;", "Landroid/os/Bundle;"),
+    filters = listOf(string("MSC: onPlayFromMediaId(). appPkg: '%s' mediaId: '%s'"))
+)
+
 /** Identifies the query and parameter fields in a phone search request. */
 internal object PhoneSearchRequestFingerprint : Fingerprint(
     returnType = "Ljava/lang/String;",

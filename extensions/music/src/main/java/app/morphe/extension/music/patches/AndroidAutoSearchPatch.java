@@ -72,6 +72,12 @@ public final class AndroidAutoSearchPatch {
         phoneSearchClient = client;
     }
 
+    /** Shares the search client initialized by MusicBrowserService with voice playback. */
+    @Nullable
+    static PhoneSearchClient getPhoneSearchClient() {
+        return phoneSearchClient;
+    }
+
     /** Injection point. Gives YTM-handled searches a deadline so an offline request cannot keep loading indefinitely. */
     public static void onSearchRequest(SearchRequest request) {
         SearchLoad previous;
