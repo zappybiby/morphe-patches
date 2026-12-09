@@ -8,25 +8,18 @@
 package app.morphe.patches.music.misc.androidauto
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
-import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
-import app.morphe.patcher.methodCall
 import app.morphe.patcher.patch.classDefBy
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.addInstructionsAtControlFlowLabel
 import app.morphe.patcher.util.addPatchInterface
-import app.morphe.patcher.util.cloneMutable
-import app.morphe.patcher.util.findInstructionIndicesReversedOrThrow
 import app.morphe.patcher.util.getReference
 import app.morphe.patcher.util.registersUsed
 import app.morphe.patches.music.interaction.jam.implementsType
-import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
-import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
 import com.android.tools.smali.dexlib2.util.MethodUtil
 
 private const val SEARCH_PATCH_CLASS =
@@ -166,22 +159,9 @@ private fun hookVoicePlayback() {
     val (packageRegister, packageOwnerRegister) = readCallerPackage.instruction.registersUsed
     check(packageOwnerRegister == searchCallerRegister && packageRegister != searchCallerRegister)
 
-    mutableClassDefBy(search.definingClass).apply {
-        addPatchInterface(VOICE_PLAYBACK, "patch_playSearchResult", PlayFromMediaIdFingerprint.method)
-        // Copy the original body before adding the hook so fallback can run the native search directly.
-        val fallback = search.cloneMutable(
-            name = "patch_playOriginalSearch",
-            accessFlags = AccessFlags.PUBLIC.value or AccessFlags.FINAL.value,
-            parameters = search.parameters + ImmutableMethodParameter(PLAYBACK_CALLER, null, null),
-            additionalRegisters = 1,
-        )
-        // Adding the caller parameter can insert register moves before the copied instructions.
-        val callerIndex = fallback.findInstructionIndicesReversedOrThrow(methodCall(callerResolver)).single()
-        val (register) = fallback.getInstruction(callerIndex + 1).registersUsed
-        fallback.replaceInstruction(callerIndex, "move-object/from16 v$register, p3")
-        fallback.replaceInstruction(callerIndex + 1, "check-cast v$register, $callerType")
-        methods.add(fallback)
-    }
+    mutableClassDefBy(search.definingClass).addPatchInterface(
+        VOICE_PLAYBACK, "patch_playSearchResult", PlayFromMediaIdFingerprint.method,
+    )
 
     // Hook YTM's onPlayFromSearch after it resolves the caller and before it starts the search.
     search.addInstructions(readCallerPackage.index, """
