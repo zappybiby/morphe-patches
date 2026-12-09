@@ -690,16 +690,18 @@ public final class AndroidAutoPatch {
 
     /** Android Auto can project while the phone remains in its normal UI mode. */
     public static int getAssistantBrowseUiMode(int uiMode) {
-        if (uiMode == Configuration.UI_MODE_TYPE_CAR) return uiMode;
+        return uiMode == Configuration.UI_MODE_TYPE_CAR || isAndroidAutoConnected()
+                ? Configuration.UI_MODE_TYPE_CAR : uiMode;
+    }
+
+    static boolean isAndroidAutoConnected() {
         try (Cursor cursor = Utils.getContext().getContentResolver().query(
                 CAR_CONNECTION_URI, CAR_CONNECTION_COLUMNS, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst() && cursor.getInt(0) == CONNECTION_TYPE_PROJECTION) {
-                return Configuration.UI_MODE_TYPE_CAR;
-            }
+            return cursor != null && cursor.moveToFirst() && cursor.getInt(0) == CONNECTION_TYPE_PROJECTION;
         } catch (RuntimeException ex) {
             Logger.printException(() -> "Could not read Android Auto connection state", ex);
+            return false;
         }
-        return uiMode;
     }
 
     // Refresh after Library changes

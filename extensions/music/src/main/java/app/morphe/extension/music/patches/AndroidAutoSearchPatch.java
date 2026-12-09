@@ -10,6 +10,7 @@ package app.morphe.extension.music.patches;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.BACKGROUND_EXECUTOR;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.DEADLINE_MS;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.createPlayableSearchResults;
+import static app.morphe.extension.music.patches.AndroidAutoPatch.isAndroidAutoConnected;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.mainHandler;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.playbackMediaId;
 
@@ -75,6 +76,7 @@ public final class AndroidAutoSearchPatch {
     }
 
     private static final String ANDROID_AUTO_PACKAGE = "com.google.android.projection.gearhead";
+    private static final String GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox";
     private static final String ANY_MEDIA_TYPE = "vnd.android.cursor.item/*";
     private static final long TYPING_DELAY_MS = 250;
     @Nullable
@@ -96,7 +98,10 @@ public final class AndroidAutoSearchPatch {
     public static boolean playFromSearch(VoicePlayback playback, @Nullable String query,
                                          @Nullable Bundle extras, PlaybackCaller caller) {
         PhoneSearchClient client = phoneSearchClient;
-        if (client == null || !ANDROID_AUTO_PACKAGE.equals(caller.patch_packageName())) return false;
+        if (client == null) return false;
+        String callerPackage = caller.patch_packageName();
+        if (!ANDROID_AUTO_PACKAGE.equals(callerPackage)
+                && !(GOOGLE_APP_PACKAGE.equals(callerPackage) && isAndroidAutoConnected())) return false;
 
         Bundle searchExtras = extras == null ? Bundle.EMPTY : extras;
         String focus = searchExtras.getString(MediaStore.EXTRA_MEDIA_FOCUS);
@@ -158,12 +163,20 @@ public final class AndroidAutoSearchPatch {
     private static String findSongMediaId(PhoneSearchResponse response, String title) throws InvalidProtocolBufferException {
         var contents = SearchResponse.parseFrom(response.patch_getResponse().toByteArray()).getContents();
         for (SearchResult result : AndroidAutoSearchResponseParser.parseSearchResults(contents, false)) {
-            if (result.category() != ResultCategory.SONGS
-                    || (!result.topResult() && !result.title().equalsIgnoreCase(title))) continue;
+            if (result.category() != ResultCategory.SONGS || !matchesSongTitle(result, title)) continue;
             String mediaId = playbackMediaId(result.playCommandBytes(), result.preservePlaybackCommand());
             if (mediaId != null) return mediaId;
         }
         return null;
+    }
+
+    private static boolean matchesSongTitle(SearchResult result, String title) {
+        if (result.topResult() || result.title().equalsIgnoreCase(title)) return true;
+        // Gemini can put the title and artist together in the query without extras.
+        for (String detail : result.subtitle().split(" • ")) {
+            if ((result.title() + " " + detail.trim()).equalsIgnoreCase(title)) return true;
+        }
+        return false;
     }
 
     /** Injection point. Gives YTM-handled searches a deadline so an offline request cannot keep loading indefinitely. */
