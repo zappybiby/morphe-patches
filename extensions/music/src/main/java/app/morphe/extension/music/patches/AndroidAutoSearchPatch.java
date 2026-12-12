@@ -7,16 +7,14 @@
 
 package app.morphe.extension.music.patches;
 
-import static app.morphe.extension.music.patches.AndroidAutoPatch.BACKGROUND_EXECUTOR;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.createPlayableSearchResults;
-import static app.morphe.extension.music.patches.AndroidAutoPatch.mainHandler;
+import static app.morphe.extension.music.patches.MusicBrowser.BACKGROUND_EXECUTOR;
+import static app.morphe.extension.music.patches.MusicBrowser.getPhoneSearchClient;
+import static app.morphe.extension.music.patches.MusicBrowser.mainHandler;
 
 import android.support.v4.media.MediaBrowserCompat;
 
 import androidx.annotation.Nullable;
-
-import com.google.common.util.concurrent.ListenableFuture;
-import com.google.protobuf.MessageLite;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
@@ -25,13 +23,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.SearchResult;
+import app.morphe.extension.music.patches.MusicBrowser.PhoneSearchClient;
+import app.morphe.extension.music.patches.MusicSearchResponseParser.SearchResult;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
-import app.morphe.extension.shared.innertube.BrowseResponseOuterClass.SearchResponse;
 
 /**
  * Supplies playable phone search results while retaining YTM's local Library search and caller checks.
@@ -39,17 +36,6 @@ import app.morphe.extension.shared.innertube.BrowseResponseOuterClass.SearchResp
  */
 @SuppressWarnings("unused")
 public final class AndroidAutoSearchPatch {
-    /** Added to YTM's phone search client to select catalog or uploaded music. */
-    public interface PhoneSearchClient {
-        ListenableFuture<PhoneSearchResponse> patch_search(String query, boolean uploaded,
-                                                          @Nullable String params, Executor executor);
-    }
-
-    /** Exposes the search response returned by the phone client. */
-    public interface PhoneSearchResponse {
-        MessageLite patch_getResponse();
-    }
-
     /** Added to YTM's Auto search request to read the query and return results. */
     public interface SearchRequest {
         @Nullable String patch_query();
@@ -61,15 +47,8 @@ public final class AndroidAutoSearchPatch {
     @Nullable
     private static SearchLoad pendingSearch;
     private static final Map<SearchRequest, SearchCompletion> searchCompletions = new WeakHashMap<>();
-    @Nullable
-    private static volatile PhoneSearchClient phoneSearchClient;
 
     private AndroidAutoSearchPatch() {}
-
-    /** Injection point. Saves YTM's search client when its Android Auto service starts. */
-    public static void setPhoneSearchClient(@Nullable PhoneSearchClient client) {
-        phoneSearchClient = client;
-    }
 
     /** Injection point. Ends a YTM-handled search that cannot get an answer, so it does not keep loading indefinitely. */
     public static void onSearchRequest(SearchRequest request) {
@@ -86,7 +65,7 @@ public final class AndroidAutoSearchPatch {
             // A completed request may still receive a late native callback. Keep its completion state until YTM
             // releases it, without letting this deadline or the map keep the request alive.
             WeakReference<SearchRequest> reference = new WeakReference<>(request);
-            completion.deadline = new AndroidAutoDeadline(true, () -> {
+            completion.deadline = new MusicRequestDeadline(true, () -> {
                 SearchRequest pending = reference.get();
                 if (pending == null) return;
                 try { pending.patch_deliverSearchResults(null); }
@@ -110,7 +89,7 @@ public final class AndroidAutoSearchPatch {
     private static final class SearchCompletion {
         boolean delivered;
         @Nullable
-        AndroidAutoDeadline deadline;
+        MusicRequestDeadline deadline;
 
         void cancelDeadline() {
             if (deadline != null) deadline.cancel();
@@ -125,7 +104,7 @@ public final class AndroidAutoSearchPatch {
      * @return true when the patch will deliver results; false to continue YTM's native search.
      */
     public static boolean handleSearch(SearchRequest request) {
-        PhoneSearchClient client = phoneSearchClient;
+        PhoneSearchClient client = getPhoneSearchClient();
         if (client == null) return false;
         String query = request.patch_query();
         if (query == null || query.trim().isEmpty()) return false;
@@ -158,9 +137,8 @@ public final class AndroidAutoSearchPatch {
         final AtomicBoolean finished = new AtomicBoolean();
         final CompletableFuture<List<SearchResult>> catalog = new CompletableFuture<>();
         final CompletableFuture<List<SearchResult>> uploads = new CompletableFuture<>();
-        final List<ListenableFuture<PhoneSearchResponse>> pendingResponses = new ArrayList<>();
         /** Once the catalog or the uploads have answered, or failed, the other is waited for only so long. */
-        final AndroidAutoDeadline deadline = new AndroidAutoDeadline(true, this::finishAvailableResults);
+        final MusicRequestDeadline deadline = new MusicRequestDeadline(true, this::finishAvailableResults);
         final List<SearchRequest> requests = new ArrayList<>();
         final Runnable submit;
 
@@ -173,14 +151,14 @@ public final class AndroidAutoSearchPatch {
 
         void start() {
             if (finished.get()) return;
-            if (client != phoneSearchClient) {
+            if (client != getPhoneSearchClient()) {
                 finish(Collections.emptyList());
                 return;
             }
             CompletableFuture.allOf(catalog, uploads).whenComplete((ignored, error) -> finishAvailableResults());
             CompletableFuture.anyOf(catalog, uploads).whenComplete((ignored, error) -> deadline.answerArrived());
-            request(false, null, catalog);
-            request(true, null, uploads);
+            MusicBrowser.search(client, query, false, catalog);
+            MusicBrowser.search(client, query, true, uploads);
         }
 
         void finishAvailableResults() {
@@ -200,9 +178,8 @@ public final class AndroidAutoSearchPatch {
             synchronized (AndroidAutoSearchPatch.class) {
                 if (pendingSearch == this) pendingSearch = null;
             }
-            synchronized (pendingResponses) {
-                for (var response : pendingResponses) response.cancel(true);
-            }
+            catalog.cancel(false);
+            uploads.cancel(false);
             Utils.runOnMainThread(() -> deliver(playableResults));
         }
 
@@ -213,39 +190,6 @@ public final class AndroidAutoSearchPatch {
                 } catch (Exception ex) {
                     Logger.printException(() -> "Could not deliver Android Auto search results", ex);
                 }
-            }
-        }
-
-        private void request(boolean uploaded, @Nullable String params, CompletableFuture<List<SearchResult>> results) {
-            if (finished.get()) return;
-            try {
-                var response = client.patch_search(query, uploaded, params, BACKGROUND_EXECUTOR);
-                synchronized (pendingResponses) {
-                    if (finished.get()) {
-                        response.cancel(true);
-                        return;
-                    }
-                    pendingResponses.add(response);
-                }
-
-                response.addListener(() -> {
-                    if (finished.get()) return;
-                    try {
-                        var contents = SearchResponse.parseFrom(response.get().patch_getResponse().toByteArray()).getContents();
-                        String uploadParams = uploaded && params == null
-                                ? AndroidAutoSearchResponseParser.uploadedSearchParams(contents) : "";
-                        // The first response supplies the Uploads tab; follow its parameters to load the results.
-                        if (!uploadParams.isEmpty()) {
-                            request(true, uploadParams, results);
-                        } else {
-                            results.complete(AndroidAutoSearchResponseParser.parseSearchResults(contents, uploaded));
-                        }
-                    } catch (Exception ex) {
-                        results.completeExceptionally(ex);
-                    }
-                }, BACKGROUND_EXECUTOR);
-            } catch (Exception ex) {
-                results.completeExceptionally(ex);
             }
         }
 
@@ -268,5 +212,4 @@ public final class AndroidAutoSearchPatch {
             return completed ? createPlayableSearchResults(combined) : null;
         }
     }
-
 }

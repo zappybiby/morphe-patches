@@ -15,7 +15,7 @@ import app.morphe.extension.shared.innertube.BrowseResponseOuterClass.BrowseResp
 import app.morphe.extension.shared.innertube.BrowseResponseOuterClass.TabRenderer;
 
 @SuppressWarnings("unused")
-final class AndroidAutoBrowseResponseParser {
+final class MusicBrowseResponseParser {
     // Protobuf field numbers for YTM's phone Home, Library, and search responses.
     static final int SECTION_LIST_CONTENTS = 1;
     private static final int SECTION_LIST_CONTINUATIONS = 2;

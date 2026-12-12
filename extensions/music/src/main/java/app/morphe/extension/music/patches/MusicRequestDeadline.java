@@ -7,7 +7,7 @@
 
 package app.morphe.extension.music.patches;
 
-import static app.morphe.extension.music.patches.AndroidAutoPatch.mainHandler;
+import static app.morphe.extension.music.patches.MusicBrowser.mainHandler;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
@@ -28,7 +28,7 @@ import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
 
 /**
- * Decides when an Android Auto request stops waiting for its answer.
+ * Decides when a Music request stops waiting for its answer.
  * <p>
  * A request ends by itself when YTM answers it or fails it. How long that takes says nothing about whether it will:
  * the first request after the device has started takes about ten seconds, because YTM first has to get its
@@ -38,18 +38,18 @@ import app.morphe.extension.shared.Utils;
  * waits. Android says so at once, there is nothing to wait for;</li>
  * <li>part of the answer has arrived and {@link #COLLECT_MS} have passed since. What has arrived is then
  * delivered instead of being held back for the rest;</li>
- * <li>YTM has neither answered nor failed the request after {@link #STALLED_MS}. This only keeps Android Auto
+ * <li>YTM has neither answered nor failed the request after {@link #STALLED_MS}. This only keeps a client
  * from showing a loading screen without end.</li>
  * </ul>
  */
-final class AndroidAutoDeadline {
+final class MusicRequestDeadline {
     /** How long a request goes on collecting once part of its answer has arrived. */
     private static final long COLLECT_MS = 8_000;
     /** After this long without any answer the request is taken to be one that YTM will never complete. */
     private static final long STALLED_MS = 30_000;
 
     @GuardedBy("waitingForNetwork")
-    private static final Set<AndroidAutoDeadline> waitingForNetwork = new HashSet<>();
+    private static final Set<MusicRequestDeadline> waitingForNetwork = new HashSet<>();
     @GuardedBy("waitingForNetwork")
     private static boolean watchingNetwork;
 
@@ -64,7 +64,7 @@ final class AndroidAutoDeadline {
      *                     from what it has stored is not given up on for the lack of a network.
      * @param expire       Completes the request with what has arrived. Runs on the main thread.
      */
-    AndroidAutoDeadline(boolean needsNetwork, Runnable expire) {
+    MusicRequestDeadline(boolean needsNetwork, Runnable expire) {
         this.needsNetwork = needsNetwork;
         this.expire = expire;
     }
@@ -146,11 +146,11 @@ final class AndroidAutoDeadline {
                     new ConnectivityManager.NetworkCallback() {
                         @Override
                         public void onLost(@NonNull Network network) {
-                            List<AndroidAutoDeadline> lost;
+                            List<MusicRequestDeadline> lost;
                             synchronized (waitingForNetwork) {
                                 lost = new ArrayList<>(waitingForNetwork);
                             }
-                            for (AndroidAutoDeadline deadline : lost) deadline.giveUp();
+                            for (MusicRequestDeadline deadline : lost) deadline.giveUp();
                         }
                     }, mainHandler);
             watchingNetwork = true;
