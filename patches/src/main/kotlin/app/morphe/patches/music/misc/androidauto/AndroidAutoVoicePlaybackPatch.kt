@@ -22,7 +22,7 @@ private const val VOICE_PLAYBACK =
 @Suppress("unused")
 val androidAutoVoicePlaybackPatch = patch(
     name = "Android Auto Gemini Support",
-    description = "Ask Gemini to \"play ... on Morphe Music\" in Android Auto. Experimental.",
+    description = "Select this app in Android Auto, then ask Gemini to \"play ... on Morphe Music\". Experimental.",
     default = false,
 ) {
     dependsOn(androidAutoPatch)
