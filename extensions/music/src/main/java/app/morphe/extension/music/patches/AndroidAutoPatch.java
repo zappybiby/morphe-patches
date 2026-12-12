@@ -687,16 +687,19 @@ public final class AndroidAutoPatch {
 
     /** Android Auto can project while the phone remains in its normal UI mode. */
     public static int getAssistantBrowseUiMode(int uiMode) {
-        if (uiMode == Configuration.UI_MODE_TYPE_CAR) return uiMode;
+        return uiMode == Configuration.UI_MODE_TYPE_CAR || isAndroidAutoConnected()
+                ? Configuration.UI_MODE_TYPE_CAR : uiMode;
+    }
+
+    /** Checks the connection provider for active projection independently of the media caller. */
+    static boolean isAndroidAutoConnected() {
         try (Cursor cursor = Utils.getContext().getContentResolver().query(
                 CAR_CONNECTION_URI, CAR_CONNECTION_COLUMNS, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst() && cursor.getInt(0) == CONNECTION_TYPE_PROJECTION) {
-                return Configuration.UI_MODE_TYPE_CAR;
-            }
+            return cursor != null && cursor.moveToFirst() && cursor.getInt(0) == CONNECTION_TYPE_PROJECTION;
         } catch (RuntimeException ex) {
             Logger.printException(() -> "Could not read Android Auto connection state", ex);
+            return false;
         }
-        return uiMode;
     }
 
     // Refresh after Library changes
@@ -1254,16 +1257,18 @@ public final class AndroidAutoPatch {
         return items;
     }
 
+    static final String RADIO_PLAYLIST_PREFIX = "RD";
+
     /** @return the Auto media ID that plays this command, or null if the command cannot be played. */
     @Nullable
-    private static String playbackMediaId(byte[] playCommandBytes, boolean preserveCommand) {
+    static String playbackMediaId(byte[] playCommandBytes, boolean preserveCommand) {
         if (playCommandBytes.length > MAX_COMMAND_BYTES) return null;
         var playCommand = new ProtoMessage(playCommandBytes);
         if (!isPlayable(playCommand)) return null;
         String playlistId = playCommand.messageField(WATCH_PLAYLIST).stringField(PLAYLIST_ID);
         // A menu's playlist action may shuffle; use ordered playback for albums and playlists.
         // Preserve YTM's "Start radio" action, which plays a generated mix.
-        if (!preserveCommand && !playlistId.isEmpty() && !playlistId.startsWith("RD")) {
+        if (!preserveCommand && !playlistId.isEmpty() && !playlistId.startsWith(RADIO_PLAYLIST_PREFIX)) {
             return createPlaylistMediaId(playlistId);
         }
         return encodeCommand(playCommandBytes);
@@ -1368,17 +1373,16 @@ public final class AndroidAutoPatch {
         // Order categories by their first result; keep each category together so Auto shows one heading.
         for (var result : results) {
             resultsByCategory
-                    .computeIfAbsent(result.category(), ignored -> new ArrayList<>())
+                    .computeIfAbsent(result.section(), ignored -> new ArrayList<>())
                     .add(result);
         }
         Set<String> seenMediaIds = new HashSet<>();
         for (var categoryResults : resultsByCategory.values()) {
             for (var searchResult : categoryResults) {
-                String mediaId = playbackMediaId(searchResult.playCommandBytes(),
-                        searchResult.preservePlaybackCommand());
+                String mediaId = searchResult.mediaId();
                 if (mediaId == null || !seenMediaIds.add(mediaId)) continue;
                 playableResults.add(mediaId, searchResult.title(), searchResult.subtitle(), searchResult.artworkUrl(),
-                        true, ResourceUtils.getString(searchResult.category().titleResource));
+                        true, ResourceUtils.getString(searchResult.section().titleResource));
             }
         }
         return playableResults;
