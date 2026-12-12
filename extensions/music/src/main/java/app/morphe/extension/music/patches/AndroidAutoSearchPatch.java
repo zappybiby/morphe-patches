@@ -245,6 +245,7 @@ public final class AndroidAutoSearchPatch {
         search(client, query, uploaded, null, results, results::complete);
     }
 
+    /** One request covers the search and any Library lookup Gemini needs to finish it. */
     static void search(PhoneSearchClient client, String query, boolean uploaded, @Nullable String params,
                        CompletableFuture<?> request, Consumer<List<SearchResult>> onResults) {
         if (request.isDone()) return;

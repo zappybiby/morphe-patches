@@ -59,6 +59,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.ResultCategory;
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.SearchResult;
@@ -161,6 +162,7 @@ public final class AndroidAutoPatch {
         @Nullable CharSequence patch_getSubtitle();
     }
 
+    /** Browsing collects the whole folder. A voice request stops at its first matching playlist. */
     private interface PlaylistLoad {
         boolean isDone();
         void addPlaylist(String playlistId, String title, PhoneBrowseItem item);
@@ -503,6 +505,32 @@ public final class AndroidAutoPatch {
     }
 
     // Library > Playlists: native grid loading and pagination
+
+    /** Catalog search omits private playlists and Library search can omit saved public playlists. */
+    static void findLibraryPlaylist(Predicate<String> matches, CompletableFuture<String> result,
+                                    @Nullable String fallback) {
+        PhoneBrowseClient client = phoneBrowseClient;
+        if (client == null) {
+            result.complete(fallback);
+            return;
+        }
+        requestLibraryPage(client, new PlaylistLoad() {
+            @Override
+            public boolean isDone() {
+                return result.isDone();
+            }
+
+            @Override
+            public void addPlaylist(String playlistId, String title, PhoneBrowseItem item) {
+                if (matches.test(title)) result.complete(createPlaylistMediaId(playlistId));
+            }
+
+            @Override
+            public void finish(String reason) {
+                result.complete(fallback);
+            }
+        }, null);
+    }
 
     /**
      * Reads Library responses on background threads and follows pagination until no command remains.
