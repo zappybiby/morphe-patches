@@ -110,11 +110,17 @@ final class MusicSearchResponseParser {
         ResultCategory(String titleResource) { this.titleResource = titleResource; }
     }
 
+    /** Keeps the catalog media type with the command so voice playback can reuse typed search results. */
     record SearchResult(String title, String subtitle, String artworkUrl, byte[] playCommandBytes,
                         boolean preservePlaybackCommand, ResultCategory category, boolean topResult) {
         @Nullable
         String mediaId() {
             return MusicBrowser.playbackMediaId(playCommandBytes, preservePlaybackCommand);
+        }
+
+        boolean isMix() {
+            return category == ResultCategory.PLAYLISTS && new ProtoMessage(playCommandBytes)
+                    .messageField(WATCH_PLAYLIST).stringField(PLAYLIST_ID).startsWith(MusicBrowser.RADIO_PLAYLIST_PREFIX);
         }
 
         ResultCategory section() {

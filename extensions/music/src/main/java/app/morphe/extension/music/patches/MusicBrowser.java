@@ -26,6 +26,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import app.morphe.extension.music.patches.MusicSearchResponseParser.SearchResult;
 import app.morphe.extension.shared.Logger;
@@ -87,6 +88,7 @@ public final class MusicBrowser {
         @Nullable CharSequence patch_getSubtitle();
     }
 
+    /** Browsing collects the whole folder. A voice request stops at its first matching playlist. */
     interface PlaylistLoad {
         boolean isDone();
         void addPlaylist(String playlistId, String title, PhoneBrowseItem item);
@@ -137,6 +139,7 @@ public final class MusicBrowser {
         return phoneSearchClient;
     }
 
+    /** A typed search completes with the list. Gemini can keep the request open for a Library lookup. */
     static void search(PhoneSearchClient client, String query, boolean uploaded,
                        CompletableFuture<List<SearchResult>> results) {
         search(client, query, uploaded, null, results, results::complete);
@@ -170,6 +173,32 @@ public final class MusicBrowser {
     }
 
     // Library > Playlists: native grid loading and pagination
+
+    /** Catalog search omits private playlists and Library search can omit saved public playlists. */
+    static void findLibraryPlaylist(Predicate<String> matches, CompletableFuture<String> result,
+                                    @Nullable String fallback) {
+        PhoneBrowseClient client = phoneBrowseClient;
+        if (client == null) {
+            result.complete(fallback);
+            return;
+        }
+        requestLibraryPage(client, new PlaylistLoad() {
+            @Override
+            public boolean isDone() {
+                return result.isDone();
+            }
+
+            @Override
+            public void addPlaylist(String playlistId, String title, PhoneBrowseItem item) {
+                if (matches.test(title)) result.complete(createPlaylistMediaId(playlistId));
+            }
+
+            @Override
+            public void finish(String reason) {
+                result.complete(fallback);
+            }
+        }, null);
+    }
 
     /**
      * Reads Library responses on background threads and follows pagination until no command remains.
