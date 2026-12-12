@@ -76,6 +76,20 @@ private const val MEDIA_DESCRIPTION_TITLE_REGISTER_OFFSET = 2
 private const val TITLE_FIELD_NAME = "g"
 private const val SUBTITLE_FIELD_NAME = "h"
 
+/** Shares YTM's catalog, Library and playback commands with media session clients. */
+internal val musicBrowserPatch = patch {
+    dependsOn(sharedExtensionPatch)
+
+    execute {
+        patchPhoneBrowseClient()
+        patchPhoneBrowseResponses()
+        val encoder = patchPhoneBrowseItem()
+        patchPlaylistMediaIdBuilder(encoder)
+        patchCommandEncoder(encoder)
+        patchPhoneSearchClient()
+    }
+}
+
 /**
  * Reuses YTM's phone requests and playback commands for Home, Library, and search in Android Auto.
  * Keeps native podcast folders in a Podcasts tab and refreshes folders after Library changes.
@@ -85,7 +99,7 @@ val androidAutoPatch = patch(
     description = "Bypasses certificate checks and restores YouTube Music Home recommendations, Library collections, and podcasts in Android Auto.",
 ) {
     dependsOn(
-        sharedExtensionPatch,
+        musicBrowserPatch,
         settingsPatch
     )
 
@@ -131,14 +145,9 @@ val androidAutoPatch = patch(
         }
 
         hookPlaylistsTitleMediaIds()
-        patchPhoneBrowseClient()
-        patchPhoneBrowseResponses()
-        val encodeCommandMediaIdMethod = patchPhoneBrowseItem()
         patchBrowseRequests()
         patchFolderRefresh()
-        patchPlaylistMediaIdBuilder(encodeCommandMediaIdMethod)
-        patchCommandEncoder(encodeCommandMediaIdMethod)
-        patchSearch()
+        hookSearchRequests()
         patchSettingsTab()
     }
 }

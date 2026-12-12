@@ -56,6 +56,8 @@ import static app.morphe.extension.music.patches.AndroidAutoBrowseResponseParser
 import static app.morphe.extension.music.patches.AndroidAutoBrowseResponseParser.playCommand;
 import static app.morphe.extension.music.patches.AndroidAutoBrowseResponseParser.textRuns;
 
+import androidx.annotation.Nullable;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -109,7 +111,16 @@ final class AndroidAutoSearchResponseParser {
     }
 
     record SearchResult(String title, String subtitle, String artworkUrl, byte[] playCommandBytes,
-                        boolean preservePlaybackCommand, ResultCategory category) {}
+                        boolean preservePlaybackCommand, ResultCategory category, boolean topResult) {
+        @Nullable
+        String mediaId() {
+            return AndroidAutoPatch.playbackMediaId(playCommandBytes, preservePlaybackCommand);
+        }
+
+        ResultCategory section() {
+            return topResult ? ResultCategory.TOP_RESULT : category;
+        }
+    }
 
     static List<SearchResult> parseSearchResults(PageContents contents, boolean uploaded) {
         if (hasNoContents(contents)) {
@@ -243,7 +254,7 @@ final class AndroidAutoSearchResponseParser {
                 playCommand.messageField(WATCH_PLAYLIST).stringField(PLAYLIST_ID), true));
         results.add(new SearchResult(title, subtitle, artworkUrl,
                 playCommand.serializedBytes(), isPlayable(tapCommand) || podcast || uploadedCollection,
-                groupAsTopResult ? ResultCategory.TOP_RESULT : category));
+                category, groupAsTopResult));
     }
 
     private static String podcastSubtitle(ProtoMessage menu, ResultCategory category, String subtitle) {

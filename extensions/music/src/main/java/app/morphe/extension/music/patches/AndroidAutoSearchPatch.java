@@ -27,6 +27,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.SearchResult;
 import app.morphe.extension.shared.Logger;
@@ -66,9 +67,14 @@ public final class AndroidAutoSearchPatch {
 
     private AndroidAutoSearchPatch() {}
 
-    /** Injection point. Saves YTM's search client when its Android Auto service starts. */
+    /** Injection point. Saves YTM's search client when MusicBrowserService starts. */
     public static void setPhoneSearchClient(@Nullable PhoneSearchClient client) {
         phoneSearchClient = client;
+    }
+
+    @Nullable
+    static PhoneSearchClient getPhoneSearchClient() {
+        return phoneSearchClient;
     }
 
     /** Injection point. Ends a YTM-handled search that cannot get an answer, so it does not keep loading indefinitely. */
@@ -158,7 +164,6 @@ public final class AndroidAutoSearchPatch {
         final AtomicBoolean finished = new AtomicBoolean();
         final CompletableFuture<List<SearchResult>> catalog = new CompletableFuture<>();
         final CompletableFuture<List<SearchResult>> uploads = new CompletableFuture<>();
-        final List<ListenableFuture<PhoneSearchResponse>> pendingResponses = new ArrayList<>();
         /** Once the catalog or the uploads have answered, or failed, the other is waited for only so long. */
         final AndroidAutoDeadline deadline = new AndroidAutoDeadline(true, this::finishAvailableResults);
         final List<SearchRequest> requests = new ArrayList<>();
@@ -179,8 +184,8 @@ public final class AndroidAutoSearchPatch {
             }
             CompletableFuture.allOf(catalog, uploads).whenComplete((ignored, error) -> finishAvailableResults());
             CompletableFuture.anyOf(catalog, uploads).whenComplete((ignored, error) -> deadline.answerArrived());
-            request(false, null, catalog);
-            request(true, null, uploads);
+            search(client, query, false, catalog);
+            search(client, query, true, uploads);
         }
 
         void finishAvailableResults() {
@@ -200,9 +205,8 @@ public final class AndroidAutoSearchPatch {
             synchronized (AndroidAutoSearchPatch.class) {
                 if (pendingSearch == this) pendingSearch = null;
             }
-            synchronized (pendingResponses) {
-                for (var response : pendingResponses) response.cancel(true);
-            }
+            catalog.cancel(false);
+            uploads.cancel(false);
             Utils.runOnMainThread(() -> deliver(playableResults));
         }
 
@@ -213,39 +217,6 @@ public final class AndroidAutoSearchPatch {
                 } catch (Exception ex) {
                     Logger.printException(() -> "Could not deliver Android Auto search results", ex);
                 }
-            }
-        }
-
-        private void request(boolean uploaded, @Nullable String params, CompletableFuture<List<SearchResult>> results) {
-            if (finished.get()) return;
-            try {
-                var response = client.patch_search(query, uploaded, params, BACKGROUND_EXECUTOR);
-                synchronized (pendingResponses) {
-                    if (finished.get()) {
-                        response.cancel(true);
-                        return;
-                    }
-                    pendingResponses.add(response);
-                }
-
-                response.addListener(() -> {
-                    if (finished.get()) return;
-                    try {
-                        var contents = SearchResponse.parseFrom(response.get().patch_getResponse().toByteArray()).getContents();
-                        String uploadParams = uploaded && params == null
-                                ? AndroidAutoSearchResponseParser.uploadedSearchParams(contents) : "";
-                        // The first response supplies the Uploads tab; follow its parameters to load the results.
-                        if (!uploadParams.isEmpty()) {
-                            request(true, uploadParams, results);
-                        } else {
-                            results.complete(AndroidAutoSearchResponseParser.parseSearchResults(contents, uploaded));
-                        }
-                    } catch (Exception ex) {
-                        results.completeExceptionally(ex);
-                    }
-                }, BACKGROUND_EXECUTOR);
-            } catch (Exception ex) {
-                results.completeExceptionally(ex);
             }
         }
 
@@ -269,4 +240,35 @@ public final class AndroidAutoSearchPatch {
         }
     }
 
+    private static void search(PhoneSearchClient client, String query, boolean uploaded,
+                               CompletableFuture<List<SearchResult>> results) {
+        search(client, query, uploaded, null, results, results::complete);
+    }
+
+    static void search(PhoneSearchClient client, String query, boolean uploaded, @Nullable String params,
+                       CompletableFuture<?> request, Consumer<List<SearchResult>> onResults) {
+        if (request.isDone()) return;
+        try {
+            var response = client.patch_search(query, uploaded, params, BACKGROUND_EXECUTOR);
+            request.whenComplete((ignored, error) -> response.cancel(true));
+            response.addListener(() -> {
+                if (request.isDone()) return;
+                try {
+                    var contents = SearchResponse.parseFrom(response.get().patch_getResponse().toByteArray()).getContents();
+                    String uploadParams = uploaded && params == null
+                            ? AndroidAutoSearchResponseParser.uploadedSearchParams(contents) : "";
+                    // The first response supplies the Uploads tab; follow its parameters to load the results.
+                    if (!uploadParams.isEmpty()) {
+                        search(client, query, true, uploadParams, request, onResults);
+                    } else {
+                        onResults.accept(AndroidAutoSearchResponseParser.parseSearchResults(contents, uploaded));
+                    }
+                } catch (Exception ex) {
+                    request.completeExceptionally(ex);
+                }
+            }, BACKGROUND_EXECUTOR);
+        } catch (Exception ex) {
+            request.completeExceptionally(ex);
+        }
+    }
 }
