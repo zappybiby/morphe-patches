@@ -52,12 +52,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.ResultCategory;
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.SearchResult;
@@ -160,47 +162,61 @@ public final class AndroidAutoPatch {
         @Nullable CharSequence patch_getSubtitle();
     }
 
-    private static final class PlaylistsFolderLoad {
-        // Use the same YTM object throughout pagination, even if MusicBrowserService restarts.
-        private final PhoneBrowseClient phoneBrowseClient;
+    /** Browsing collects the whole folder. A voice request stops at its first matching playlist. */
+    private interface PlaylistLoad {
+        boolean isDone();
+        void addPlaylist(String playlistId, String title, PhoneBrowseItem item);
+        void finish(String reason);
+    }
+
+    private static final class PlaylistsFolderLoad implements PlaylistLoad {
+        private final BrowseRequest request;
         private final long loadNumber = browseLoadCounter.incrementAndGet();
         private final FolderDelivery folderDelivery;
         @GuardedBy("this")
-        private final List<MediaBrowserCompat.MediaItem> libraryPlaylists = new ArrayList<>();
+        private final Map<String, MediaBrowserCompat.MediaItem> playlists = new LinkedHashMap<>();
         @GuardedBy("this")
-        private final Set<String> seenPlaylistBrowseIds = new HashSet<>();
-        @GuardedBy("this")
-        private boolean deliveryPreparationStarted;
+        private boolean done;
 
-        private PlaylistsFolderLoad(PhoneBrowseClient browseClient, FolderDelivery folderDelivery) {
-            this.phoneBrowseClient = browseClient;
-            this.folderDelivery = folderDelivery;
+        private PlaylistsFolderLoad(BrowseRequest request) {
+            this.request = request;
+            folderDelivery = getFolderDelivery(request);
         }
 
-        private synchronized boolean isDeliveryPreparationStarted() {
-            return deliveryPreparationStarted;
+        @Override
+        public synchronized boolean isDone() {
+            return done;
         }
 
-        private synchronized void addPlaylistIfNew(String browseId, MediaBrowserCompat.MediaItem playlist) {
-            if (deliveryPreparationStarted || !seenPlaylistBrowseIds.add(browseId)) {
-                return;
+        @Override
+        public void addPlaylist(String playlistId, String title, PhoneBrowseItem item) {
+            // Keep the playlist available if its subtitle or artwork cannot be read.
+            MediaDescriptionCompat description = new MediaDescriptionCompat(
+                    createPlaylistMediaId(playlistId), title, subtitleOrEmpty(item), null, null,
+                    artworkUriOrNull(item), null, null);
+            MediaBrowserCompat.MediaItem playlist = new MediaBrowserCompat.MediaItem(
+                    description, MediaBrowserCompat.MediaItem.FLAG_PLAYABLE);
+
+            // Metadata reads stay outside the lock so they cannot delay timeout handling.
+            synchronized (this) {
+                if (!done) playlists.putIfAbsent(playlistId, playlist);
             }
-            libraryPlaylists.add(playlist);
         }
 
-        private synchronized int getPlaylistCount() {
-            return libraryPlaylists.size();
-        }
-
-        /**
-         * Allows only one delivery attempt, whether pagination finishes, fails, or times out.
-         * @return a copy of the collected playlists, possibly empty; null if delivery preparation already started
-         */
-        @Nullable
-        private synchronized List<MediaBrowserCompat.MediaItem> takePlaylistsForDelivery() {
-            if (deliveryPreparationStarted) return null;
-            deliveryPreparationStarted = true;
-            return new ArrayList<>(libraryPlaylists);
+        /** Return the collected playlists once, whether pagination finishes, fails, or times out. */
+        @Override
+        public void finish(String reason) {
+            List<MediaBrowserCompat.MediaItem> collectedPlaylists;
+            synchronized (this) {
+                if (done) return;
+                done = true;
+                collectedPlaylists = new ArrayList<>(playlists.values());
+            }
+            folderDelivery.deliver(loadNumber, () -> {
+                Logger.printDebug(() -> "YTM Library: " + reason + "; returning: " +
+                        collectedPlaylists.size() + " playlists");
+                request.patch_deliverBrowseItems(collectedPlaylists);
+            });
         }
     }
 
@@ -472,16 +488,14 @@ public final class AndroidAutoPatch {
             if (!requestedMediaId.equals(LibraryFolder.PLAYLISTS.mediaId())
                     && !playlistsTitleMatchMediaIds.contains(requestedMediaId)) return false;
 
-            PlaylistsFolderLoad load = new PlaylistsFolderLoad(browseClient, getFolderDelivery(request));
+            PlaylistsFolderLoad load = new PlaylistsFolderLoad(request);
             try {
-                Utils.runOnMainThreadDelayed(
-                        () -> deliverPlaylists(request, load, "timed out"),
-                        PLAYLIST_TIMEOUT_MS);
-                requestLibraryPage(request, load, null);
+                Utils.runOnMainThreadDelayed(() -> load.finish("timed out"), PLAYLIST_TIMEOUT_MS);
+                requestLibraryPage(browseClient, load, null);
             } catch (RuntimeException ex) {
                 // Only this patch should answer the request, including after failure.
                 Logger.printException(() -> "Could not request YTM Library", ex);
-                deliverPlaylists(request, load, "failed");
+                load.finish("failed");
             }
             return true;
         } catch (RuntimeException ex) {
@@ -492,21 +506,45 @@ public final class AndroidAutoPatch {
 
     // Library > Playlists: native grid loading and pagination
 
+    /** Catalog search omits private playlists and Library search can omit saved public playlists. */
+    static void findLibraryPlaylist(Predicate<String> matches, CompletableFuture<String> result,
+                                    @Nullable String fallback) {
+        PhoneBrowseClient client = phoneBrowseClient;
+        if (client == null) {
+            result.complete(fallback);
+            return;
+        }
+        requestLibraryPage(client, new PlaylistLoad() {
+            @Override
+            public boolean isDone() {
+                return result.isDone();
+            }
+
+            @Override
+            public void addPlaylist(String playlistId, String title, PhoneBrowseItem item) {
+                if (matches.test(title)) result.complete(createPlaylistMediaId(playlistId));
+            }
+
+            @Override
+            public void finish(String reason) {
+                result.complete(fallback);
+            }
+        }, null);
+    }
+
     /**
      * Reads Library responses on background threads and follows pagination until no command remains.
      * The first page and later pages have different response formats and need separate parsers.
      */
-    private static void requestLibraryPage(BrowseRequest request,
-                                           PlaylistsFolderLoad load,
+    private static void requestLibraryPage(PhoneBrowseClient client,
+                                           PlaylistLoad load,
                                            @Nullable Object paginationCommand) {
-        boolean firstPage = paginationCommand == null;
+        final boolean firstPage = paginationCommand == null;
         ListenableFuture<PhoneBrowseResponse> libraryResponseFuture = firstPage
-                ? load.phoneBrowseClient.patch_requestBrowse(
-                PHONE_LIBRARY_BROWSE_ID, BACKGROUND_EXECUTOR)
-                : load.phoneBrowseClient.patch_requestLibraryPagination(
-                paginationCommand, BACKGROUND_EXECUTOR);
+                ? client.patch_requestBrowse(PHONE_LIBRARY_BROWSE_ID, BACKGROUND_EXECUTOR)
+                : client.patch_requestLibraryPagination(paginationCommand, BACKGROUND_EXECUTOR);
         libraryResponseFuture.addListener(() -> {
-            if (load.isDeliveryPreparationStarted()) return;
+            if (load.isDone()) return;
 
             try {
                 PhoneBrowseResponse libraryResponse = libraryResponseFuture.get();
@@ -514,28 +552,27 @@ public final class AndroidAutoPatch {
                         ? appendInitialLibraryPlaylists(libraryResponse, load)
                         : appendPaginatedLibraryPlaylists(libraryResponse, load);
 
-                // The timeout may have started returning playlists while this Library response was being read.
-                if (load.isDeliveryPreparationStarted()) return;
+                if (load.isDone()) return;
 
                 if (nextPaginationCommand != null) {
-                    requestLibraryPage(request, load, nextPaginationCommand);
+                    requestLibraryPage(client, load, nextPaginationCommand);
                     return;
                 }
-                deliverPlaylists(request, load, "completed");
+                load.finish("completed");
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
                 Logger.printException(() -> "YTM Library request interrupted", ex);
-                deliverPlaylists(request, load, "interrupted");
+                load.finish("interrupted");
             } catch (ExecutionException | RuntimeException ex) {
                 Logger.printException(() -> "YTM Library request failed", ex);
-                deliverPlaylists(request, load, "failed");
+                load.finish("failed");
             }
         }, BACKGROUND_EXECUTOR);
     }
 
     @Nullable
     private static Object appendInitialLibraryPlaylists(PhoneBrowseResponse libraryResponse,
-                                                        PlaylistsFolderLoad load) {
+                                                        PlaylistLoad load) {
         Object paginationCommand = null;
         for (PhoneBrowseTab tab : libraryResponse.patch_getTabs()) {
             Iterable<?> sectionRenderers = tab.patch_getSectionContents();
@@ -549,25 +586,24 @@ public final class AndroidAutoPatch {
             }
         }
 
-        Logger.printDebug(() -> "Found playlists in phone Library: " + load.getPlaylistCount());
         return paginationCommand;
     }
 
     @Nullable
     private static Object appendPaginatedLibraryPlaylists(PhoneBrowseResponse libraryResponse,
-                                                          PlaylistsFolderLoad load) {
+                                                          PlaylistLoad load) {
         GridRenderer gridRenderer = libraryResponse.patch_getPaginatedLibraryGrid();
         // An unrecognized pagination result ends loading; keep the playlists collected so far.
         if (gridRenderer == null) return null;
         collectPlaylistsFromGrid(gridRenderer, load);
-        Logger.printDebug(() -> "Found playlists in phone Library: " + load.getPlaylistCount());
         return firstPaginationCommand(gridRenderer);
     }
 
     /** Skips unreadable Library items so one failure does not discard the remaining playlists. */
     private static void collectPlaylistsFromGrid(GridRenderer gridRenderer,
-                                                 PlaylistsFolderLoad load) {
+                                                 PlaylistLoad load) {
         for (Object libraryItem : gridRenderer.patch_getItems()) {
+            if (load.isDone()) return;
             if (!(libraryItem instanceof PhoneBrowseItem)) continue;
             try {
                 addLibraryPlaylist((PhoneBrowseItem) libraryItem, load);
@@ -597,12 +633,7 @@ public final class AndroidAutoPatch {
         return null;
     }
 
-    /**
-     * Builds playable cards from Library items. YTM's playback command accepts a playlist ID without
-     * a song ID, so building a card does not require fetching the playlist's songs.
-     */
-    private static void addLibraryPlaylist(PhoneBrowseItem libraryItem,
-                                           PlaylistsFolderLoad load) {
+    private static void addLibraryPlaylist(PhoneBrowseItem libraryItem, PlaylistLoad load) {
         String playlistBrowseId = libraryItem.patch_getPlaylistBrowseId();
         if (playlistBrowseId == null) return;
         // TODO: Verify playlist-ID playback for Episodes for Later (VLSE).
@@ -612,16 +643,7 @@ public final class AndroidAutoPatch {
         String title = titleText == null ? "" : titleText.toString();
         if (title.isEmpty()) return;
         // Phone page IDs prefix playback playlist IDs with "VL".
-        String mediaId = createPlaylistMediaId(playlistBrowseId.substring(2));
-        // Keep the playlist available if its subtitle or artwork cannot be read.
-        MediaDescriptionCompat description = new MediaDescriptionCompat(
-                mediaId, title, subtitleOrEmpty(libraryItem), null, null,
-                artworkUriOrNull(libraryItem), null, null);
-        MediaBrowserCompat.MediaItem playlist = new MediaBrowserCompat.MediaItem(
-                description, MediaBrowserCompat.MediaItem.FLAG_PLAYABLE);
-
-        // Metadata reads stay outside the lock so they cannot delay timeout handling.
-        load.addPlaylistIfNew(playlistBrowseId, playlist);
+        load.addPlaylist(playlistBrowseId.substring(2), title, libraryItem);
     }
 
     private static String subtitleOrEmpty(PhoneBrowseItem libraryItem) {
@@ -642,23 +664,6 @@ public final class AndroidAutoPatch {
             Logger.printInfo(() -> "Could not read playlist artwork; leaving it unset", ex);
             return null;
         }
-    }
-
-    // Return playlists to Android Auto
-
-    /**
-     * Returns the playlists collected so far, including after failure or timeout.
-     * Stops collection before sending so a concurrent completion cannot deliver twice.
-     */
-    private static void deliverPlaylists(BrowseRequest request,
-            PlaylistsFolderLoad load, String logReason) {
-        List<MediaBrowserCompat.MediaItem> collectedPlaylists = load.takePlaylistsForDelivery();
-        if (collectedPlaylists == null) return;
-        load.folderDelivery.deliver(load.loadNumber, () -> {
-            Logger.printDebug(() -> "YTM Library: " + logReason + "; returning: " +
-                    collectedPlaylists.size() + " playlists");
-            request.patch_deliverBrowseItems(collectedPlaylists);
-        });
     }
 
     /** Replaced during patching with calls to YTM's playlist command builder and Android Auto media ID encoder. */

@@ -9,6 +9,7 @@ package app.morphe.extension.music.patches;
 
 import static app.morphe.extension.music.patches.AndroidAutoPatch.BACKGROUND_EXECUTOR;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.createPlaylistMediaId;
+import static app.morphe.extension.music.patches.AndroidAutoPatch.findLibraryPlaylist;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.isAndroidAutoConnected;
 import static app.morphe.extension.music.patches.AndroidAutoSearchPatch.getPhoneSearchClient;
 
@@ -50,7 +51,7 @@ public final class AndroidAutoVoicePlaybackPatch {
     private static final Pattern FEATURED_ARTISTS = Pattern.compile(" \\(feat\\. ([^()]+)\\)$", Pattern.CASE_INSENSITIVE);
 
     @Nullable
-    private static CompletableFuture<List<SearchResult>> pendingSearch;
+    private static CompletableFuture<String> pendingSearch;
 
     private AndroidAutoVoicePlaybackPatch() {}
 
@@ -80,15 +81,17 @@ public final class AndroidAutoVoicePlaybackPatch {
             if (client == null) return true;
 
             Bundle playbackExtras = extras == null ? null : new Bundle(extras);
-            var results = new CompletableFuture<List<SearchResult>>();
-            pendingSearch = results;
-            var deadline = new AndroidAutoDeadline(true, () -> results.cancel(false));
+            var catalog = new CompletableFuture<List<SearchResult>>();
+            var result = new CompletableFuture<String>();
+            pendingSearch = result;
+            var deadline = new AndroidAutoDeadline(true, () -> result.cancel(false));
             deadline.start();
-            results.thenApply(search::findMediaId).whenCompleteAsync((mediaId, error) -> {
+            result.whenComplete((ignored, error) -> catalog.cancel(false));
+            result.whenCompleteAsync((mediaId, error) -> {
                 deadline.cancel();
-                if (pendingSearch != results) return;
+                if (pendingSearch != result) return;
                 pendingSearch = null;
-                if (results.isCancelled()) return;
+                if (result.isCancelled()) return;
                 if (error != null) Logger.printException(() -> "Could not resolve Android Auto voice search", error);
                 if (mediaId == null || client != getPhoneSearchClient() || !isAndroidAutoConnected()) return;
                 try {
@@ -97,7 +100,11 @@ public final class AndroidAutoVoicePlaybackPatch {
                     Logger.printException(() -> "Could not play Android Auto voice search result", ex);
                 }
             }, Utils::runOnMainThread);
-            BACKGROUND_EXECUTOR.execute(() -> AndroidAutoSearchPatch.request(client, search.query(), false, null, results));
+            catalog.thenAccept(items -> search.resolve(items, result)).exceptionally(error -> {
+                result.completeExceptionally(error);
+                return null;
+            });
+            BACKGROUND_EXECUTOR.execute(() -> AndroidAutoSearchPatch.request(client, search.query(), false, null, catalog));
             return true;
         } catch (Exception ex) {
             Logger.printException(() -> "Could not handle Android Auto voice search", ex);
@@ -156,8 +163,7 @@ public final class AndroidAutoVoicePlaybackPatch {
          * Takes the first playable ID at the strongest rank. Every result at that rank contributes
          * to the media type check, and a tie across types yields no ID.
          */
-        @Nullable
-        String findMediaId(List<SearchResult> results) {
+        void resolve(List<SearchResult> results, CompletableFuture<String> playback) {
             // Gemini can drop "my" or split "Supermix". Only the generated mix belongs to this account.
             final boolean supermix = matchesPlaylist("supermix", "super mix", "my supermix", "my super mix");
             VoiceMatch best = VoiceMatch.NONE;
@@ -165,7 +171,10 @@ public final class AndroidAutoVoicePlaybackPatch {
             String mediaId = null;
             for (SearchResult result : results) {
                 if (supermix) {
-                    if (result.title().equalsIgnoreCase("My Supermix") && result.isMix()) return result.mediaId();
+                    if (result.title().equalsIgnoreCase("My Supermix") && result.isMix()) {
+                        playback.complete(result.mediaId());
+                        return;
+                    }
                     continue;
                 }
                 VoiceMatch match = match(result);
@@ -180,7 +189,19 @@ public final class AndroidAutoVoicePlaybackPatch {
                     mediaId = null;
                 }
             }
-            return mediaId;
+            // Gemini can send just the playlist name. Check the user's playlists before taking a
+            // secondary catalog result such as an artist with the same name.
+            if (!supermix && artist.isEmpty() && (category == ResultCategory.PLAYLISTS
+                    || (category == null && best.compareTo(VoiceMatch.TOP_TITLE) < 0))) {
+                findLibraryPlaylist(this::matchesPlaylistTitle, playback, mediaId);
+            } else {
+                playback.complete(mediaId);
+            }
+        }
+
+        boolean matchesPlaylistTitle(String title) {
+            return name.isEmpty() ? matchQuery(title, "playlist", VoiceMatch.TITLE) != VoiceMatch.NONE
+                    : name.equalsIgnoreCase(title);
         }
 
         /** Ranks a candidate only if it matches the requested media type and any supplied details. */

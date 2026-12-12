@@ -22,6 +22,7 @@ import static app.morphe.extension.music.patches.AndroidAutoVoicePlaybackPatch.V
 import org.junit.Test;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.SearchResult;
 import app.morphe.extension.music.patches.AndroidAutoVoicePlaybackPatch.VoiceSearch;
@@ -74,10 +75,24 @@ public class AndroidAutoVoicePlaybackPatchTest {
     }
 
     @Test
+    public void libraryPlaylistNeedsTheWholeTitle() {
+        assertTrue(search("Copper Lantern").matchesPlaylistTitle("Copper Lantern"));
+        assertTrue(search("the playlist Copper Lantern on Morphe Music").matchesPlaylistTitle("Copper Lantern"));
+        assertTrue(search("2000s Pop Hits").matchesPlaylistTitle("2000s Pop Hits"));
+        assertFalse(search("Copper Lane").matchesPlaylistTitle("Copper Lantern"));
+        assertFalse(search("Copper Lantern").matchesPlaylistTitle("Top Songs - Copper Lantern"));
+        assertFalse(search("the artist Copper Lantern").matchesPlaylistTitle("Copper Lantern"));
+    }
+
+    @Test
     public void supermixNeedsAGeneratedPlaylist() {
         var unrelated = List.of(song("SUPERMIX", "Trout"), playlist("PLpublic"));
-        assertNull(search("Supermix").findMediaId(unrelated));
-        assertNull(search("My Super Mix").findMediaId(unrelated));
+        for (String query : List.of("Supermix", "My Super Mix")) {
+            var result = new CompletableFuture<String>();
+            search(query).resolve(unrelated, result);
+            assertTrue(result.isDone());
+            assertNull(result.join());
+        }
         assertFalse(playlist("PLpublic").isMix());
         assertTrue(playlist("RDTMAK5uy_example").isMix());
         assertEquals(TOP_TITLE_AND_DETAIL, search("Supermix by Trout").match(unrelated.get(0)));
