@@ -53,9 +53,7 @@ internal val MEDIA_DESCRIPTION_CONSTRUCTOR_CALL = methodCall(
  * Initializes MusicBrowserService, which serves YTM's pages and search results to media clients.
  * Its startup code gives the patch access to the generated component that holds the provider fields.
  */
-internal fun browserServiceOnCreateFingerprint(
-    musicBrowserServiceType: String
-) = Fingerprint(
+internal object MusicBrowserServiceOnCreateFingerprint : Fingerprint(
     name = "onCreate",
     returnType = "V",
     parameters = emptyList(),
@@ -67,7 +65,7 @@ internal fun browserServiceOnCreateFingerprint(
         ),
         fieldAccess(
             opcode = Opcode.IPUT_OBJECT,
-            definingClass = musicBrowserServiceType
+            definingClass = "Lcom/google/android/apps/youtube/music/mediabrowser/MusicBrowserService;"
         )
     )
 )
@@ -288,6 +286,20 @@ internal val phoneBrowseItemType
         .fieldReference
         .type
 
+/** The Library item builder writes the title and subtitle from its first two strings. */
+internal object PhoneBrowseItemTextFingerprint : Fingerprint(
+    returnType = { phoneBrowseItemType },
+    parameters = { listOf("Ljava/lang/String;", "Ljava/lang/String;", "Ljava/lang/String;") },
+    filters = listOf(
+        fieldAccess(opcode = Opcode.IPUT_OBJECT, definingClass = { phoneBrowseItemType }),
+        fieldAccess(
+            opcode = Opcode.IPUT_OBJECT,
+            definingClass = { phoneBrowseItemType },
+            location = MatchAfterWithin(13)
+        )
+    )
+)
+
 /**
  * Reads an item's artwork container, decodes it, then reads the thumbnail details.
  * The second parameter is the Library item.
@@ -376,7 +388,7 @@ internal fun playlistPlaybackCommandFingerprint(commandType: String) = Fingerpri
 )
 
 /** YTM's media browser caller and client types store the app's package name. */
-internal fun mediaBrowserPackageNameFingerprint(type: String) = Fingerprint(
+internal fun mediaBrowserPackageNameField(type: String) = Fingerprint(
     definingClass = type,
     name = "<init>",
     returnType = "V",
@@ -388,27 +400,79 @@ internal fun mediaBrowserPackageNameFingerprint(type: String) = Fingerprint(
             type = "Ljava/lang/String;"
         )
     )
-)
+).instructionMatches.single().fieldReference
 
 // Catalog and upload searches
 
-/** Identifies the query and parameter fields in a phone search request. */
+private const val FUTURE = "Lcom/google/common/util/concurrent/ListenableFuture;"
+private const val EXECUTOR = "Ljava/util/concurrent/Executor;"
+
+/** YTM logs the query, parameters and search type from the same request. */
 internal object PhoneSearchRequestFingerprint : Fingerprint(
     returnType = "Ljava/lang/String;",
     parameters = emptyList(),
-    strings = listOf("query", "params", "musicSearchRequestType"),
     filters = listOf(
         string("query"),
         fieldAccess(opcode = Opcode.IGET_OBJECT, type = "Ljava/lang/String;", location = MatchAfterWithin(2)),
         string("params"),
         fieldAccess(opcode = Opcode.IGET_OBJECT, type = "Ljava/lang/String;", location = MatchAfterWithin(2)),
-    ),
+        fieldAccess(opcode = Opcode.IGET_OBJECT, type = { SearchRequestTypeFingerprint.originalClassDef.type }),
+        string("musicSearchRequestType", location = MatchAfterWithin(8))
+    )
 )
 
-/** Finds the calls YTM uses to create and send a phone search. */
+internal object CreatePhoneSearchRequestFingerprint : Fingerprint(
+    isStatic = false,
+    parameters = { emptyList() },
+    returnType = { PhoneSearchRequestFingerprint.originalClassDef.type }
+)
+
+/** The client reads its sender and policy immediately before submitting the search. */
 internal object PhoneSearchSubmissionFingerprint : Fingerprint(
     returnType = "V",
-    strings = listOf("executeInnerTubeSearch", "Could not parse searchbox stats"),
+    filters = listOf(
+        string("executeInnerTubeSearch"),
+        fieldAccess(
+            opcode = Opcode.IGET_OBJECT,
+            definingClass = { CreatePhoneSearchRequestFingerprint.originalClassDef.type }
+        ),
+        methodCall(
+            opcode = Opcode.INVOKE_VIRTUAL,
+            parameters = emptyList(),
+            returnType = "L",
+            location = MatchAfterImmediately()
+        ),
+        opcode(Opcode.MOVE_RESULT_OBJECT, location = MatchAfterImmediately()),
+        methodCall(
+            opcode = Opcode.INVOKE_VIRTUAL,
+            parameters = listOf("L", "L", "L"),
+            returnType = "V",
+            location = MatchAfterImmediately()
+        )
+    )
+)
+
+/** The two-argument overload supplies the converter for the cancellable search. */
+internal fun phoneSearchFutureFingerprint(senderClass: String) = Fingerprint(
+    definingClass = senderClass,
+    returnType = FUTURE,
+    parameters = listOf("L", EXECUTOR),
+    filters = listOf(
+        fieldAccess(opcode = Opcode.SGET_OBJECT),
+        methodCall(
+            definingClass = "this",
+            parameters = listOf("L", "L", EXECUTOR, "L"),
+            returnType = FUTURE,
+            location = MatchAfterWithin(4)
+        )
+    )
+)
+
+internal fun decodeSearchResponseFingerprint(senderType: String) = Fingerprint(
+    definingClass = senderType,
+    parameters = listOf("Lcom/google/protobuf/MessageLite;"),
+    returnType = "Ljava/lang/Object;",
+    filters = listOf(methodCall(name = "<init>", parameters = listOf("L"), opcode = Opcode.INVOKE_DIRECT))
 )
 
 /** Reads the catalog and uploaded search types assigned to a phone search request. */

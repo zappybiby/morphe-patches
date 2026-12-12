@@ -15,7 +15,7 @@ import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.numberOfParameterRegisters
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
-import app.morphe.patches.music.misc.mediabrowser.mediaBrowserPackageNameFingerprint
+import app.morphe.patches.music.misc.mediabrowser.mediaBrowserPackageNameField
 import app.morphe.patches.music.shared.Constants.COMPATIBILITY_YOUTUBE_MUSIC
 import app.morphe.util.cloneMutable
 
@@ -49,8 +49,7 @@ val androidAutoThirdPartyAppsPatch = patch(
  * The first parameter is YTM's caller or client object, which stores the app's package name.
  */
 private fun MutableMethod.alsoAllowThirdPartyApps(packageNameHolderType: String, extensionMethodName: String) {
-    val packageNameField = mediaBrowserPackageNameFingerprint(packageNameHolderType)
-        .instructionMatches.first().fieldReference
+    val packageNameField = mediaBrowserPackageNameField(packageNameHolderType)
     val originalMethod = cloneMutable(name = "patch_${name}_original")
     mutableClassDefBy(definingClass).methods.add(originalMethod)
 

@@ -23,8 +23,7 @@ import app.morphe.patcher.util.getReference
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.registersUsed
 import app.morphe.patcher.util.returnEarly
-import app.morphe.patches.music.misc.mediabrowser.MUSIC_BROWSER_SERVICE_CLASS
-import app.morphe.patches.music.misc.mediabrowser.browserServiceOnCreateFingerprint
+import app.morphe.patches.music.misc.mediabrowser.MusicBrowserServiceOnCreateFingerprint
 import app.morphe.patches.music.misc.mediabrowser.musicBrowserPatch
 import app.morphe.patches.music.misc.playservice.is_9_20_or_greater
 import app.morphe.patches.music.misc.playservice.is_9_41_or_greater
@@ -262,16 +261,16 @@ private fun skipCustomMediaIdDecoding(requestedMediaIdField: FieldReference) {
 
 /** Reloads Android Auto folders after successful Library changes. */
 private fun patchFolderRefresh() {
-    browserServiceOnCreateFingerprint(MUSIC_BROWSER_SERVICE_CLASS).method.addInstruction(
+    val onCreate = MusicBrowserServiceOnCreateFingerprint
+    onCreate.clearMatch()
+    onCreate.method.addInstruction(
         0, "invoke-static {}, $EXTENSION_CLASS->onBrowserServiceCreated()V"
     )
 
     // Android Auto requests folder updates through MediaBrowserServiceCompat.
     // MediaBrowserService.notifyChildrenChanged does not reach that connection, so refresh through the compat service.
-    val serviceSuperclass = classDefBy(MUSIC_BROWSER_SERVICE_CLASS).superclass
-        ?: throw PatchException("Could not resolve MusicBrowserService's superclass")
-    val baseServiceType = classDefBy(serviceSuperclass).superclass
-        ?: throw PatchException("Could not resolve the browser service base class above $serviceSuperclass")
+    val baseServiceType = onCreate.originalClassDef.superclass
+        ?: throw PatchException("Could not resolve the media browser base class")
     val reloadFingerprint = mediaBrowserReloadFingerprint(baseServiceType)
 
     addRequestConnectionGetter(reloadFingerprint.originalMethod)

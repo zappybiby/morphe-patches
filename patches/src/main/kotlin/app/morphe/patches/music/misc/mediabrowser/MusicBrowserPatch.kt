@@ -32,7 +32,7 @@ import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
 
-private const val EXTENSION_CLASS =
+internal const val EXTENSION_CLASS =
     "Lapp/morphe/extension/music/patches/MusicBrowser;"
 private const val PHONE_BROWSE_CLIENT =
     $$"Lapp/morphe/extension/music/patches/MusicBrowser$PhoneBrowseClient;"
@@ -44,12 +44,6 @@ private const val GRID_RENDERER =
     $$"Lapp/morphe/extension/music/patches/MusicBrowser$GridRenderer;"
 private const val PHONE_BROWSE_ITEM =
     $$"Lapp/morphe/extension/music/patches/MusicBrowser$PhoneBrowseItem;"
-internal const val MUSIC_BROWSER_SERVICE_CLASS =
-    "Lcom/google/android/apps/youtube/music/mediabrowser/MusicBrowserService;"
-
-// YTM uses the same data type for playlists and songs.
-private const val TITLE_FIELD_NAME = "g"
-private const val SUBTITLE_FIELD_NAME = "h"
 
 /** Exposes YTM's catalog, Library and playback commands to media clients. */
 internal val musicBrowserPatch = patch {
@@ -201,7 +195,8 @@ internal fun hookMusicBrowserServiceDependency(
             .distinctBy { (field, _) -> field }
     // Select the provider on the component used when MusicBrowserService starts.
     // The components are read from each other, so the read of the component is searched for.
-    val onCreateMethod = browserServiceOnCreateFingerprint(MUSIC_BROWSER_SERVICE_CLASS).method
+    MusicBrowserServiceOnCreateFingerprint.clearMatch()
+    val onCreateMethod = MusicBrowserServiceOnCreateFingerprint.method
     val (componentReadIndex, providerField, providerGetMethod) = providerCandidates
         .mapNotNull { (providerField, providerGetMethod) ->
             val index = onCreateMethod.indexOfFirstInstruction {
@@ -359,8 +354,6 @@ private fun addGridRendererInterface() {
 
 /** Exposes Library playlist metadata and returns YTM's media ID encoder for playback. */
 private fun patchPhoneBrowseItem(): MethodReference {
-    val phoneBrowseItemFields = classDefBy(phoneBrowseItemType).instanceFields.toList()
-
     // Both phone thumbnail renderers must agree on the container and decoded thumbnail fields.
     val (artworkContainerField, thumbnailDetailsField) = PhoneBrowseItemArtworkFingerprint
         .matchAll()
@@ -369,17 +362,12 @@ private fun patchPhoneBrowseItem(): MethodReference {
         }
         .distinct()
         .single()
-    val titleField = phoneBrowseItemFields.single { it.name == TITLE_FIELD_NAME }
-    val subtitleField = phoneBrowseItemFields.single { it.name == SUBTITLE_FIELD_NAME }
+    val (titleField, subtitleField) = PhoneBrowseItemTextFingerprint.instructionMatches.map { it.fieldReference }
     if (artworkContainerField.type == titleField.type || titleField.type != subtitleField.type) {
         throw PatchException("Unexpected phone Browse item metadata fields")
     }
 
-    val browseIdField = CreatePhoneBrowseRequestFingerprint.instructionMatches
-        .single { match -> match.instruction.opcode == Opcode.IGET_OBJECT }
-        .instruction
-        .getReference<FieldReference>()
-        ?: throw PatchException("Could not resolve the BrowseEndpoint browse ID field")
+    val browseIdField = CreatePhoneBrowseRequestFingerprint.instructionMatches.first().fieldReference
     // The native item builder encodes its command before converting its artwork.
     val (encodeCommandMatch, _, artworkUriMatch) =
         mediaDescriptionFingerprint(thumbnailDetailsField.type).instructionMatches
@@ -387,7 +375,8 @@ private fun patchPhoneBrowseItem(): MethodReference {
     val createArtworkUriMethod = artworkUriMatch.methodReference
     val itemCommandType = encodeCommandMediaIdMethod.parameterTypes.single().toString()
     // Both tap commands are read; resolvePlaylistBrowseId does not depend on their order.
-    val commandFields = phoneBrowseItemFields.filter { it.type == itemCommandType }
+    val phoneBrowseItemClass = mutableClassDefBy(phoneBrowseItemType)
+    val commandFields = phoneBrowseItemClass.instanceFields.filter { it.type == itemCommandType }
     if (commandFields.size != 2) throw PatchException("Expected two phone item commands")
 
     val commandToBrowseEndpointMethod = browseEndpointFromCommandFingerprint(
@@ -397,31 +386,17 @@ private fun patchPhoneBrowseItem(): MethodReference {
 
     val formatTextMethod = formatTextFingerprint(titleField.type).originalMethod
 
-    val phoneBrowseItemClass = mutableClassDefBy(phoneBrowseItemType)
     phoneBrowseItemClass.addPlaylistBrowseIdGetter(
-        "patch_getPlaylistBrowseId",
-        commandFields[0],
-        commandFields[1],
-        commandToBrowseEndpointMethod,
-        browseIdField,
+        commandFields[0], commandFields[1], commandToBrowseEndpointMethod, browseIdField,
     )
-    phoneBrowseItemClass.addTextGetter(
-        "patch_getTitle",
-        titleField,
-        formatTextMethod,
-    )
-    phoneBrowseItemClass.addTextGetter(
-        "patch_getSubtitle",
-        subtitleField,
-        formatTextMethod,
-    )
+    phoneBrowseItemClass.addTextGetter("patch_getTitle", titleField, formatTextMethod)
+    phoneBrowseItemClass.addTextGetter("patch_getSubtitle", subtitleField, formatTextMethod)
     addArtworkUriGetter(phoneBrowseItemClass, artworkContainerField, thumbnailDetailsField, createArtworkUriMethod)
     return encodeCommandMediaIdMethod
 }
 
 /** Reads both tap actions so conflicting playlist browse IDs can be rejected. */
 private fun MutableClass.addPlaylistBrowseIdGetter(
-    interfaceMethodName: String,
     firstCommandField: FieldReference,
     secondCommandField: FieldReference,
     commandToBrowseEndpointMethod: Method,
@@ -430,7 +405,7 @@ private fun MutableClass.addPlaylistBrowseIdGetter(
     // YTM throws if the command does not open a page. collectPlaylistsFromGrid catches this and skips the item.
     addPatchInterface(
         PHONE_BROWSE_ITEM,
-        interfaceMethodName,
+        "patch_getPlaylistBrowseId",
         """
             const/4 v0, 0x0
             iget-object v2, p0, $firstCommandField
