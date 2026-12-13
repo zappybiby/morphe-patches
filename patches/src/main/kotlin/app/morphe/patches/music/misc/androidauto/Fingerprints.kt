@@ -693,6 +693,24 @@ internal fun mediaBrowserPackageNameFingerprint(type: String) = Fingerprint(
 
 // Android Auto search
 
+/** YouTube Music reads the calling app's details just before logging a voice search. */
+internal object PlayFromSearchFingerprint : Fingerprint(
+    returnType = "V",
+    parameters = listOf("Ljava/lang/String;", "Landroid/os/Bundle;"),
+    filters = listOf(
+        fieldAccess(opcode = Opcode.IGET_OBJECT),
+        string("MSC: onPlayFromSearch(). appPkg: '%s' query: '%s'", location = MatchAfterWithin(8))
+    )
+)
+
+/** Play the chosen result through the same media session that received the search. */
+internal object PlayFromMediaIdFingerprint : Fingerprint(
+    classFingerprint = PlayFromSearchFingerprint,
+    returnType = "V",
+    parameters = listOf("Ljava/lang/String;", "Landroid/os/Bundle;"),
+    filters = listOf(string("MSC: onPlayFromMediaId(). appPkg: '%s' mediaId: '%s'"))
+)
+
 /** Identifies the query and parameter fields in a phone search request. */
 internal object PhoneSearchRequestFingerprint : Fingerprint(
     returnType = "Ljava/lang/String;",
