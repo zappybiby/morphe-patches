@@ -21,7 +21,7 @@ private const val VOICE_PLAYBACK =
 @Suppress("unused")
 val androidAutoGeminiPatch = patch(
     name = "Gemini Android Auto workaround",
-    description = "Lets Gemini play music by voice when this app is selected in Android Auto.",
+    description = "Say \"Hey Google, play ... on Morphe Music\"",
 ) {
     dependsOn(androidAutoPatch)
 
