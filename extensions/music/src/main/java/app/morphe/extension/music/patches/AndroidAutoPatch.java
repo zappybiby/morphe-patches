@@ -709,18 +709,21 @@ public final class AndroidAutoPatch {
         return NavigationEndpoint.newBuilder().setWatchPlaylistEndpoint(playlist).build().toByteArray();
     }
 
-    /** Android Auto can project while the phone remains in its normal UI mode. */
+    /** The phone can stay in its normal display mode while Android Auto is connected. */
     public static int getAssistantBrowseUiMode(int uiMode) {
-        if (uiMode == Configuration.UI_MODE_TYPE_CAR) return uiMode;
+        return uiMode == Configuration.UI_MODE_TYPE_CAR || isAndroidAutoConnected()
+                ? Configuration.UI_MODE_TYPE_CAR : uiMode;
+    }
+
+    /** The Google app sends voice requests from both the phone and the car, so check the connection directly. */
+    static boolean isAndroidAutoConnected() {
         try (Cursor cursor = Utils.getContext().getContentResolver().query(
                 CAR_CONNECTION_URI, CAR_CONNECTION_COLUMNS, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst() && cursor.getInt(0) == CONNECTION_TYPE_PROJECTION) {
-                return Configuration.UI_MODE_TYPE_CAR;
-            }
+            return cursor != null && cursor.moveToFirst() && cursor.getInt(0) == CONNECTION_TYPE_PROJECTION;
         } catch (RuntimeException ex) {
             Logger.printException(() -> "Could not read Android Auto connection state", ex);
+            return false;
         }
-        return uiMode;
     }
 
     // Refresh after Library changes
@@ -1406,7 +1409,7 @@ public final class AndroidAutoPatch {
 
     /** @return the Auto media ID that plays this command, or null if the command cannot be played. */
     @Nullable
-    private static String playbackMediaId(byte[] playCommandBytes, boolean preserveCommand) {
+    static String playbackMediaId(byte[] playCommandBytes, boolean preserveCommand) {
         if (playCommandBytes.length > MAX_COMMAND_BYTES) return null;
         var playCommand = new ProtoMessage(playCommandBytes);
         if (!isPlayable(playCommand)) return null;
@@ -1515,21 +1518,20 @@ public final class AndroidAutoPatch {
 
     static List<MediaBrowserCompat.MediaItem> createPlayableSearchResults(List<SearchResult> results) {
         PreparedItems playableResults = new PreparedItems(CONTENT_STYLE_LIST);
-        Map<ResultCategory, List<SearchResult>> resultsByCategory = new LinkedHashMap<>();
-        // Order categories by their first result; keep each category together so Auto shows one heading.
+        Map<ResultCategory, List<SearchResult>> resultsBySection = new LinkedHashMap<>();
+        // Keep the sections in the order they first appear and show each heading only once.
         for (var result : results) {
-            resultsByCategory
-                    .computeIfAbsent(result.category(), ignored -> new ArrayList<>())
+            resultsBySection
+                    .computeIfAbsent(result.section(), ignored -> new ArrayList<>())
                     .add(result);
         }
         Set<String> seenMediaIds = new HashSet<>();
-        for (var categoryResults : resultsByCategory.values()) {
-            for (var searchResult : categoryResults) {
-                String mediaId = playbackMediaId(searchResult.playCommandBytes(),
-                        searchResult.preservePlaybackCommand());
+        for (var section : resultsBySection.values()) {
+            for (var searchResult : section) {
+                String mediaId = searchResult.mediaId();
                 if (mediaId == null || !seenMediaIds.add(mediaId)) continue;
                 playableResults.add(mediaId, searchResult.title(), searchResult.subtitle(), searchResult.artworkUrl(),
-                        true, ResourceUtils.getString(searchResult.category().titleResource));
+                        true, ResourceUtils.getString(searchResult.section().titleResource));
             }
         }
         return playableResults;
