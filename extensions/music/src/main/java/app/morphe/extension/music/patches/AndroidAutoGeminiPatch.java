@@ -8,6 +8,8 @@ package app.morphe.extension.music.patches;
 
 import static app.morphe.extension.music.patches.AndroidAutoPatch.BACKGROUND_EXECUTOR;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.REQUEST_TIMEOUT_MS;
+import static app.morphe.extension.music.patches.AndroidAutoPatch.createPlaylistMediaId;
+import static app.morphe.extension.music.patches.AndroidAutoPatch.findLibraryPlaylist;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.isAndroidAutoConnected;
 import static app.morphe.extension.music.patches.AndroidAutoPatch.mainHandler;
 import static app.morphe.extension.music.patches.AndroidAutoSearchPatch.getPhoneSearchClient;
@@ -38,6 +40,8 @@ public final class AndroidAutoGeminiPatch {
     }
 
     private static final String GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox";
+    // This ID always refers to the signed-in account's Liked Music.
+    private static final String LIKED_MUSIC_PLAYLIST_ID = "LM";
     private static final String ANY_MEDIA_TYPE = "vnd.android.cursor.item/*";
     // Speech recognition sometimes spells Morphe phonetically.
     private static final Pattern SPOKEN_MORPHE_SUFFIX = Pattern.compile(
@@ -69,12 +73,20 @@ public final class AndroidAutoGeminiPatch {
             VoiceSearch search = VoiceSearch.from(query, extras == null ? Bundle.EMPTY : extras);
             if (search == null || search.text().isEmpty()) return false;
 
+            if (search.matchesPlaylistAlias("liked songs", "liked music")) {
+                String mediaId = createPlaylistMediaId(LIKED_MUSIC_PLAYLIST_ID);
+                if (mediaId == null) return false;
+                playback.patch_playSearchResult(mediaId, extras);
+                return true;
+            }
+
             PhoneSearchClient client = getPhoneSearchClient();
             if (client == null) return false;
 
             Bundle playbackExtras = extras == null ? null : new Bundle(extras);
             var result = new CompletableFuture<String>();
             pendingSearch = result;
+            // The catalog and any subsequent Library pages share one timeout.
             Runnable timeout = () -> result.cancel(false);
             mainHandler.postDelayed(timeout, REQUEST_TIMEOUT_MS);
             result.whenCompleteAsync((mediaId, error) -> {
@@ -155,6 +167,12 @@ public final class AndroidAutoGeminiPatch {
             return category == null && artist.isEmpty();
         }
 
+        private boolean matchesPlaylistAlias(String... names) {
+            if (category != ResultCategory.PLAYLISTS && !isTextOnly()) return false;
+            for (String alias : names) if (matchesText(alias)) return true;
+            return false;
+        }
+
         /** Keep catalog order for ties within a category. A tie between categories is ambiguous. */
         private void resolve(List<SearchResult> results, CompletableFuture<String> playback) {
             VoiceMatch best = VoiceMatch.NONE;
@@ -173,7 +191,21 @@ public final class AndroidAutoGeminiPatch {
                     mediaId = null;
                 }
             }
-            playback.complete(mediaId);
+
+            // Gemini can omit "playlist". Check saved playlists before settling for a lower-ranked title.
+            final boolean checkLibrary = category == ResultCategory.PLAYLISTS
+                    || (isTextOnly() && best.compareTo(VoiceMatch.TOP_TITLE) < 0);
+            if (!checkLibrary) {
+                playback.complete(mediaId);
+                return;
+            }
+
+            findLibraryPlaylist(this::matchesPlaylistTitle, playback, mediaId);
+        }
+
+        private boolean matchesPlaylistTitle(String title) {
+            if (hasExplicitName) return matchesText(title);
+            return matchQuery(title, "playlist", VoiceMatch.TITLE) != VoiceMatch.NONE;
         }
 
         private VoiceMatch match(SearchResult result) {
