@@ -52,6 +52,7 @@ import static app.morphe.extension.music.patches.AndroidAutoBrowseResponseParser
 import static app.morphe.extension.music.patches.AndroidAutoBrowseResponseParser.artwork;
 import static app.morphe.extension.music.patches.AndroidAutoBrowseResponseParser.episodeSubtitle;
 import static app.morphe.extension.music.patches.AndroidAutoBrowseResponseParser.isPlayable;
+import static app.morphe.extension.music.patches.AndroidAutoBrowseResponseParser.menuPlayCommand;
 import static app.morphe.extension.music.patches.AndroidAutoBrowseResponseParser.menuSubtitle;
 import static app.morphe.extension.music.patches.AndroidAutoBrowseResponseParser.playCommand;
 import static app.morphe.extension.music.patches.AndroidAutoBrowseResponseParser.textRuns;
@@ -92,6 +93,9 @@ final class AndroidAutoSearchResponseParser {
     private static final int VIDEO_TYPE_USER_GENERATED = 3;
     private static final int VIDEO_TYPE_UPLOADED_TRACK = 6;
 
+    // Artist menus use RDEM for Start mix and RDAO for Shuffle play.
+    private static final String ARTIST_RADIO_PREFIX = "RDEM";
+
     enum ResultCategory {
         TOP_RESULT("search_shelf_top_result_title"),
         SONGS("library_songs_shelf_title"),
@@ -112,10 +116,23 @@ final class AndroidAutoSearchResponseParser {
 
     /** A song and an album can share a title. Keep their types even under the "Top result" heading. */
     record SearchResult(String title, String subtitle, String artworkUrl, byte[] playCommandBytes,
-                        boolean preservePlaybackCommand, ResultCategory category, boolean topResult) {
+                        boolean preservePlaybackCommand, ResultCategory category, boolean topResult, ProtoMessage artistMenu) {
         @Nullable
         String mediaId() {
             return AndroidAutoPatch.playbackMediaId(playCommandBytes, preservePlaybackCommand);
+        }
+
+        @Nullable
+        String artistRadioMediaId() {
+            var radio = menuPlayCommand(artistMenu, command -> command.messageField(WATCH_PLAYLIST)
+                    .stringField(PLAYLIST_ID).startsWith(ARTIST_RADIO_PREFIX));
+            return radio.isEmpty() ? null : AndroidAutoPatch.playbackMediaId(radio.serializedBytes(), true);
+        }
+
+        boolean isMix() {
+            if (category != ResultCategory.PLAYLISTS) return false;
+            String playlistId = new ProtoMessage(playCommandBytes).messageField(WATCH_PLAYLIST).stringField(PLAYLIST_ID);
+            return playlistId.startsWith(AndroidAutoPatch.RADIO_PLAYLIST_PREFIX);
         }
 
         ResultCategory section() {
@@ -206,7 +223,7 @@ final class AndroidAutoSearchResponseParser {
         ProtoMessage menu = renderer.messagePath(SHELF_ITEM_MENU, MENU);
         ProtoMessage playCommand = playCommand(tapCommand, menu, renderer, false);
         subtitle = podcastSubtitle(menu, category, subtitle);
-        addSearchResult(results, title, subtitle, artworkUrl, tapCommand, playCommand, category, false);
+        addSearchResult(results, title, subtitle, artworkUrl, tapCommand, playCommand, menu, category, false);
     }
 
     private static void addRowSearchResult(List<SearchResult> results, ProtoMessage renderer, boolean groupAsTopResult) {
@@ -222,7 +239,7 @@ final class AndroidAutoSearchResponseParser {
         ProtoMessage playCommand = playCommand(tapCommand, menu, renderer, false);
         if (!tapStartsPlayback) subtitle = podcastSubtitle(menu, category, subtitle);
         if (category == ResultCategory.EPISODES) subtitle = episodeSubtitle(renderer, subtitle);
-        addSearchResult(results, title, subtitle, artworkUrl, tapCommand, playCommand, category, groupAsTopResult);
+        addSearchResult(results, title, subtitle, artworkUrl, tapCommand, playCommand, menu, category, groupAsTopResult);
     }
 
     private static void addTopSearchResult(List<SearchResult> results, ProtoMessage renderer) {
@@ -238,11 +255,11 @@ final class AndroidAutoSearchResponseParser {
         ProtoMessage playCommand = playCommand(tapCommand, menu, renderer, true);
         if (!tapStartsPlayback) subtitle = podcastSubtitle(menu, category, subtitle);
         if (category == ResultCategory.EPISODES) subtitle = episodeSubtitle(renderer, subtitle);
-        addSearchResult(results, title, subtitle, artworkUrl, tapCommand, playCommand, category, true);
+        addSearchResult(results, title, subtitle, artworkUrl, tapCommand, playCommand, menu, category, true);
     }
 
     private static void addSearchResult(List<SearchResult> results, String title, String subtitle, String artworkUrl,
-                                      ProtoMessage tapCommand, ProtoMessage playCommand,
+                                      ProtoMessage tapCommand, ProtoMessage playCommand, ProtoMessage menu,
                                       ResultCategory category, boolean groupAsTopResult) {
         boolean podcast = category == ResultCategory.PODCASTS;
         if (!isPlayable(playCommand) && podcast) {
@@ -255,7 +272,7 @@ final class AndroidAutoSearchResponseParser {
                 playCommand.messageField(WATCH_PLAYLIST).stringField(PLAYLIST_ID), true));
         results.add(new SearchResult(title, subtitle, artworkUrl,
                 playCommand.serializedBytes(), isPlayable(tapCommand) || podcast || uploadedCollection,
-                category, groupAsTopResult));
+                category, groupAsTopResult, category == ResultCategory.ARTISTS ? menu : ProtoMessage.EMPTY));
     }
 
     private static String podcastSubtitle(ProtoMessage menu, ResultCategory category, String subtitle) {

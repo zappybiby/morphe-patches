@@ -23,6 +23,7 @@ import androidx.annotation.Nullable;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import app.morphe.extension.music.patches.AndroidAutoSearchPatch.PhoneSearchClient;
@@ -175,10 +176,25 @@ public final class AndroidAutoGeminiPatch {
 
         /** Keep catalog order for ties within a category. A tie between categories is ambiguous. */
         private void resolve(List<SearchResult> results, CompletableFuture<String> playback) {
+            // A public playlist can also be called "My Supermix".
+            if (matchesPlaylistAlias("supermix", "super mix", "my supermix", "my super mix")) {
+                playback.complete(findMix(results, item -> item.title().equalsIgnoreCase("My Supermix")));
+                return;
+            }
+
             VoiceMatch best = VoiceMatch.NONE;
             ResultCategory matchedCategory = null;
             String mediaId = null;
             for (SearchResult result : results) {
+                // Prefer the artist's Start mix action over a playlist named "<artist> radio".
+                if (isTextOnly() && result.category() == ResultCategory.ARTISTS
+                        && matchesText(result.title() + " radio")) {
+                    String radio = result.artistRadioMediaId();
+                    if (radio != null) {
+                        playback.complete(radio);
+                        return;
+                    }
+                }
                 VoiceMatch match = match(result);
                 if (match == VoiceMatch.NONE || match.compareTo(best) < 0) continue;
                 String candidate = result.mediaId();
@@ -200,7 +216,17 @@ public final class AndroidAutoGeminiPatch {
                 return;
             }
 
+            // For a genre or mood, the suggested mix often has a different title.
+            if (category == null && mediaId == null) mediaId = findMix(results, SearchResult::topResult);
             findLibraryPlaylist(this::matchesPlaylistTitle, playback, mediaId);
+        }
+
+        @Nullable
+        private static String findMix(List<SearchResult> results, Predicate<SearchResult> matches) {
+            for (SearchResult result : results) {
+                if (matches.test(result) && result.isMix()) return result.mediaId();
+            }
+            return null;
         }
 
         private boolean matchesPlaylistTitle(String title) {

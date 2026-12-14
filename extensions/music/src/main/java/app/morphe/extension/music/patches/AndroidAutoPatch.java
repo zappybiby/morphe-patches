@@ -1401,6 +1401,8 @@ public final class AndroidAutoPatch {
         return items;
     }
 
+    static final String RADIO_PLAYLIST_PREFIX = "RD";
+
     /** @return the Auto media ID that plays this command, or null if the command cannot be played. */
     @Nullable
     static String playbackMediaId(byte[] playCommandBytes, boolean preserveCommand) {
@@ -1410,7 +1412,7 @@ public final class AndroidAutoPatch {
         String playlistId = playCommand.messageField(WATCH_PLAYLIST).stringField(PLAYLIST_ID);
         // A menu's playlist action may shuffle; use ordered playback for albums and playlists.
         // Preserve YTM's "Start radio" action, which plays a generated mix.
-        if (!preserveCommand && !playlistId.isEmpty() && !playlistId.startsWith("RD")) {
+        if (!preserveCommand && !playlistId.isEmpty() && !playlistId.startsWith(RADIO_PLAYLIST_PREFIX)) {
             return createPlaylistMediaId(playlistId);
         }
         return encodeCommand(playCommandBytes);
