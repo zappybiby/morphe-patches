@@ -20,6 +20,7 @@ import app.morphe.patcher.util.numberOfParameterRegistersLogical
 import app.morphe.patcher.util.registersUsed
 import app.morphe.patches.music.layout.hide.flyoutmenu.MenuItemFingerprint
 import app.morphe.patches.music.layout.hide.flyoutmenu.MenuItemIconFingerprint
+import app.morphe.patches.music.misc.playservice.is_9_46_or_greater
 import app.morphe.patches.shared.TextComponentLookupFingerprint
 import app.morphe.patches.shared.misc.fix.proto.GET_GENERATED_REGISTRY
 import app.morphe.patches.shared.misc.fix.proto.parseByteArrayWithRegistryMethodRef
@@ -92,10 +93,17 @@ internal fun hookInAppDownloadState() {
             "patch_readTrackState",
             it.instructionMatches[1].methodReference
         )
+
+        // Music 9.44.52 and 9.44.56 contain both methods. Use the older one until 9.46.
+        val notification = if (is_9_46_or_greater) {
+            MusicDownloadCompletedNotificationFingerprint
+        } else {
+            MusicDownloadCompletedNotificationLegacyFingerprint
+        }
         trackStoreClass.addPatchInterface(
             TRACK_STORE,
             "patch_isDownloadComplete",
-            MusicDownloadCompletedNotificationFingerprint.instructionMatches[1].methodReference
+            notification.instructionMatches[2].methodReference
         )
     }
 

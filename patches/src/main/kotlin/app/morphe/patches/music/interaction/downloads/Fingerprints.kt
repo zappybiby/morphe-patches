@@ -265,22 +265,34 @@ internal object MusicTrackStoreConstructorFingerprint : Fingerprint(
     )
 )
 
-/**
- * Shows the notification of a song or video that finished downloading.
- */
+/** Both notification methods check for failure before checking whether the download is complete. */
+private val downloadNotificationFilters = listOf(
+    string("ytm_smart_downloads"),
+    methodCall(
+        opcode = Opcode.INVOKE_VIRTUAL,
+        parameters = listOf("L"),
+        returnType = "Z",
+        location = MatchAfterWithin(7)
+    ),
+    methodCall(
+        opcode = Opcode.INVOKE_VIRTUAL,
+        parameters = listOf("L"),
+        returnType = "Z",
+        location = MatchAfterWithin(5)
+    ),
+    resourceLiteral(ResourceType.STRING, "notification_offline_video_completed")
+)
+
 internal object MusicDownloadCompletedNotificationFingerprint : Fingerprint(
-    filters = listOf(
-        // If the download failed.
-        methodCall(opcode = Opcode.INVOKE_VIRTUAL, parameters = listOf("L"), returnType = "Z"),
-        // If the download is complete.
-        methodCall(
-            opcode = Opcode.INVOKE_VIRTUAL,
-            parameters = listOf("L"),
-            returnType = "Z",
-            location = MatchAfterWithin(5)
-        ),
-        resourceLiteral(ResourceType.STRING, "notification_offline_video_completed")
-    )
+    returnType = "Ljava/lang/Object;",
+    parameters = listOf("L", "L"),
+    filters = downloadNotificationFilters
+)
+
+internal object MusicDownloadCompletedNotificationLegacyFingerprint : Fingerprint(
+    returnType = "V",
+    parameters = listOf("L"),
+    filters = downloadNotificationFilters
 )
 
 /**
