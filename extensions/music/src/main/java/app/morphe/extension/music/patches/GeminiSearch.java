@@ -14,13 +14,19 @@ import android.provider.MediaStore;
 
 import androidx.annotation.Nullable;
 
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.ResultCategory;
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.SearchResult;
+import app.morphe.extension.music.shared.metadata.MetadataRules;
+import app.morphe.extension.shared.ResourceUtils;
 
 /**
  * Gemini can send "[song] [artist]" as one query with a wildcard media type
@@ -40,14 +46,14 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
      * Stripping all text in parentheses would let "[song]" match "[song] (Live)".
      */
     private static final Pattern FEATURED_ARTISTS = Pattern.compile(
-            " \\(feat\\. ([^()]+)\\)$", Pattern.CASE_INSENSITIVE);
+            " \\((?:feat\\.|with) ([^()]+)\\)$", Pattern.CASE_INSENSITIVE);
 
-    /**
-     * Weakest first. "Top result" can break a tie between a song and album with the same title and artist.
-     */
-    private enum MatchRank {
-        NONE, TITLE, TOP_TITLE, TITLE_AND_DETAIL, TOP_TITLE_AND_DETAIL, TYPE_IN_QUERY
-    }
+    private static final Set<String> CREDIT_WORDS = Set.of("", "by", "and", "de", "por", "y", "feat", "ft");
+    private static final Set<String> REMIX_WORDS = Set.of(
+            "remix", "slowed", "reverb", "sped", "nightcore", "hardtekk", "hardstyle");
+    private static final Set<String> REMIX_STYLES = Set.of("nightcore", "hardtekk", "hardstyle");
+    private static final Set<String> VIDEO_LABELS = Set.of(
+            "lyrics", "lyric", "letra", "official", "oficial", "music", "video", "audio", "hd", "hq", "4k", "x");
 
     private GeminiSearch(String query, @Nullable ResultCategory requestedCategory,
                          String nameFromExtras, String artist, String album) {
@@ -138,8 +144,8 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             return;
         }
 
-        MatchRank bestRank = MatchRank.NONE;
-        ResultCategory bestCategory = null;
+        boolean canPlaySong = requestedCategory == null || requestedCategory == ResultCategory.SONGS;
+        boolean searchLibrary = requestedCategory == ResultCategory.PLAYLISTS;
         String bestMediaId = null;
         for (SearchResult result : results) {
             // "[artist] radio" matched a public playlist instead of the artist's station.
@@ -152,48 +158,201 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
                 }
             }
 
-            MatchRank rank = rankResult(result);
-            if (rank == MatchRank.NONE || rank.compareTo(bestRank) < 0) continue;
-
-            // Keep the first match within a type. Don't guess between tied types.
-            if (rank == bestRank) {
-                if (result.category() != bestCategory && result.mediaId() != null) {
-                    bestMediaId = null;
-                }
+            if (!matchesRequest(result)) {
+                // "Purple Rain" credits "Prince & The Revolution". A request may name only Prince.
+                // Prefer a full artist match if one appears later.
+                if (bestMediaId == null && canPlaySong && matchesFirstArtist(result)) bestMediaId = result.mediaId();
                 continue;
             }
 
             String candidateId = result.mediaId();
             if (candidateId == null) continue;
-            bestRank = rank;
-            bestCategory = result.category();
             bestMediaId = candidateId;
+            searchLibrary = result.category() == ResultCategory.PLAYLISTS;
+            break;
         }
 
-        if (!shouldSearchLibrary(bestCategory, bestRank)) {
+        if (bestMediaId == null && canPlaySong) {
+            searchLibrary = hasOnlyQuery();
+            for (SearchResult result : results) {
+                bestMediaId = result.mediaId();
+                if (bestMediaId == null) continue;
+                if (artist.isEmpty() && result.topResult() && matchesText(result.title())) {
+                    searchLibrary = false;
+                } else if (album.isEmpty() && switch (result.category()) {
+                    case SONGS, VIDEOS, EPISODES -> true;
+                    case ALBUMS -> result.subtitle().startsWith(ResourceUtils.getString("album_label") + " • ");
+                    default -> false;
+                }) {
+                    bestMediaId = findRecordingMediaId(results, result, bestMediaId);
+                }
+                break;
+            }
+        }
+
+        if (!searchLibrary) {
             mediaIdFuture.complete(bestMediaId);
             return;
         }
 
-        // A mood request returned a mix with none of the query words in its title.
-        if (hasOnlyQuery() && bestMediaId == null) {
-            bestMediaId = findMixMediaId(results, SearchResult::topResult);
-        }
+        // Private playlists can be missing from search, even with an exact title.
         findLibraryPlaylist(this::matchesPlaylistTitle, mediaIdFuture, bestMediaId);
     }
 
-    /**
-     * Private playlists can be missing from search, even with an exact title.
-     */
-    private boolean shouldSearchLibrary(@Nullable ResultCategory bestCategory, MatchRank bestRank) {
-        if (requestedCategory == ResultCategory.PLAYLISTS) return true;
-        if (!hasOnlyQuery()) return false;
+    private static Set<String> recordingWords(String text) {
+        String normalized = MetadataRules.normalizeForCatalog(text.replace('$', 's'), false)
+                .replace("hard tekk", "hardtekk").replace("remix of ", "remix ").replace("version of ", "")
+                .replace("reverbed", "reverb").replace("s l o w e d", "slowed").replace("r e v e r b", "reverb");
+        Set<String> words = new LinkedHashSet<>(Arrays.asList(normalized.split(" ")));
+        words.removeAll(CREDIT_WORDS);
+        if (words.remove("hardtek")) words.add("hardtekk");
+        return words;
+    }
 
-        return switch (bestRank) {
-            case NONE, TITLE -> true;
-            case TYPE_IN_QUERY -> bestCategory == ResultCategory.PLAYLISTS;
-            default -> false;
-        };
+    private static boolean matchesRecordingWords(Set<String> requested, Set<String> candidate) {
+        if (requested.size() == candidate.size()) return requested.equals(candidate);
+        if (Math.abs(requested.size() - candidate.size()) != 1) return false;
+
+        // Gemini can split "Waterhouse" or join "TiK ToK". Keep the order of the two words.
+        Set<String> missing = new LinkedHashSet<>(requested);
+        missing.removeAll(candidate);
+        Set<String> extra = new LinkedHashSet<>(candidate);
+        extra.removeAll(requested);
+        return missing.size() + extra.size() == 3 && String.join("", missing).equals(String.join("", extra));
+    }
+
+    private static boolean matchesArtistCredit(Set<String> requested, Set<String> title, String subtitle) {
+        for (String detail : subtitle.split(" • ")) {
+            Set<String> credit = recordingWords(detail);
+            credit.addAll(title);
+            if (matchesRecordingWords(requested, credit)) return true;
+            if (!detail.contains(" & ")) continue;
+            for (String name : detail.split(" & ")) {
+                Set<String> artist = recordingWords(name);
+                artist.addAll(title);
+                if (matchesRecordingWords(requested, artist)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesRemix(Set<String> requested, Set<String> version, Set<String> title,
+                                        boolean video, List<SearchResult> results) {
+        boolean requestedStyle = false;
+        for (String style : REMIX_STYLES) {
+            if (!title.contains(style)) continue;
+            if (!version.contains(style)) return false;
+            requestedStyle = true;
+        }
+
+        // For a one-word title, "Infinity Hardtekk" shouldn't match "The Love Infinity of Forever | Hardtekk".
+        if (video && title.containsAll(requested)) {
+            return requested.size() - version.size() > 1
+                    || String.join(" ", title).contains(String.join(" ", requested));
+        }
+        if (version.contains("remix")) return false;
+
+        // A remix can credit only the remixer, as in "Die Young (Hardtekk) (Slowed)".
+        if (title.contains("sped")) title.remove("up");
+        if (title.contains("slowed")) {
+            title.remove("super");
+            title.remove("ultra");
+        }
+        title.removeAll(REMIX_WORDS);
+        if (title.isEmpty() || !requested.containsAll(title)) return false;
+        if (title.size() >= 2) return true;
+        if (!requestedStyle) return false;
+
+        // For a single word like "Umbrella", check that another result credits the requested artist.
+        for (SearchResult result : results) {
+            if (result.category() != ResultCategory.SONGS && result.category() != ResultCategory.VIDEOS) continue;
+            Set<String> original = recordingWords(MetadataRules.removeBracketedText(result.title()));
+            if (!title.equals(original)) continue;
+            original.addAll(version);
+            if (matchesArtistCredit(requested, original, result.subtitle())) return true;
+        }
+        return false;
+    }
+
+    private static boolean sameSongArtist(SearchResult first, SearchResult result) {
+        if (result.category() != ResultCategory.SONGS) return false;
+        if (first.category() != ResultCategory.SONGS && first.category() != ResultCategory.VIDEOS) return false;
+        String[] details = result.subtitle().split(" • ");
+        return details.length > 1 && matchesDetail(details[1], first.subtitle().split(" • "));
+    }
+
+    private String findRecordingMediaId(List<SearchResult> results, SearchResult first, String fallback) {
+        String query = hasNameFromExtras ? text : SPOKEN_MORPHE_SUFFIX.matcher(text).replaceFirst("");
+        Set<String> requested = recordingWords(query + " " + artist);
+        Set<String> version = new HashSet<>(requested);
+        version.retainAll(REMIX_WORDS);
+        if (version.size() > 1 && version.remove("remix")) requested.remove("remix");
+        if (requested.size() < 2 || version.containsAll(requested)) return fallback;
+
+        String creditedVideo = null;
+        String alternative = null;
+        for (SearchResult result : results) {
+            boolean video = result.category() == ResultCategory.VIDEOS;
+            if (!video && result.category() != ResultCategory.SONGS) continue;
+            Set<String> title = recordingWords(result.title());
+            boolean requestedVersion = !version.isEmpty() && title.containsAll(version);
+            // A mashup like "On the Floor x Stereo Love" can also contain all the requested words.
+            if (result == first && requestedVersion && !title.contains("x")
+                    && recordingWords(result.title() + " " + result.subtitle()).containsAll(requested)) return fallback;
+
+            boolean official = video && (title.contains("official") || title.contains("oficial"));
+            if (video) title.removeIf(word -> VIDEO_LABELS.contains(word) && !requested.contains(word));
+            if (title.isEmpty()) continue;
+
+            boolean sameTitle = matchesRecordingWords(requested, title);
+            if (sameTitle && result == first) return fallback;
+            if (official && !requested.contains("remastered")) title.remove("remastered");
+            // "In the End" can return a live recording first. Check the artist before choosing the studio track.
+            if (sameTitle && (requestedVersion || sameSongArtist(first, result))
+                    || matchesArtistCredit(requested, title, result.subtitle())) {
+                String mediaId = result.mediaId();
+                if (mediaId == null) continue;
+                // A short clip can have the same title and artist as the full song.
+                if (result == first || !video || official || requestedVersion) return mediaId;
+                if (creditedVideo == null) creditedVideo = mediaId;
+                continue;
+            }
+
+            if (creditedVideo != null || alternative != null) continue;
+
+            // Videos can name the artist in the title and credit the uploader instead.
+            if ((video && sameTitle) || (requestedVersion && matchesRemix(requested, version, title, video, results))) {
+                alternative = result.mediaId();
+                continue;
+            }
+
+            var featured = FEATURED_ARTISTS.matcher(result.title());
+            if (featured.find() && matchesArtistCredit(requested,
+                    recordingWords(result.title().substring(0, featured.start())), result.subtitle())) {
+                alternative = result.mediaId();
+            }
+        }
+        if (creditedVideo != null) return creditedVideo;
+        if (alternative != null) return alternative;
+
+        // YouTube Music lists singles and remix EPs under albums. A full album can start with a different song.
+        for (SearchResult result : results) {
+            if (result.category() != ResultCategory.ALBUMS) continue;
+            Set<String> title = recordingWords(result.title());
+            boolean remix = !version.isEmpty() && title.containsAll(version);
+            String subtitle = result.subtitle();
+            if (!subtitle.startsWith(ResourceUtils.getString("single_label") + " • ")
+                    && !(remix && subtitle.startsWith(ResourceUtils.getString("ep_label") + " • "))) continue;
+            boolean matches = matchesArtistCredit(requested, title, subtitle);
+            if (!matches && remix) {
+                matches = matchesRecordingWords(requested, title)
+                        || matchesRemix(requested, version, title, false, results);
+            }
+            if (!matches) continue;
+            String mediaId = result.mediaId();
+            if (mediaId != null) return mediaId;
+        }
+        return fallback;
     }
 
     @Nullable
@@ -208,12 +367,18 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
 
     private boolean matchesPlaylistTitle(String title) {
         // "Playlist" can be part of the saved name.
-        if (hasNameFromExtras) return matchesText(title);
-        return rankQuery(title, "playlist", MatchRank.TITLE) != MatchRank.NONE;
+        return matchesText(title) || (!hasNameFromExtras && matchesMediaType(title, "playlist"));
     }
 
-    private MatchRank rankResult(SearchResult result) {
-        if (requestedCategory != null && requestedCategory != result.category()) return MatchRank.NONE;
+    private boolean matchesFirstArtist(SearchResult result) {
+        if (result.category() != ResultCategory.SONGS) return false;
+        String subtitle = result.subtitle();
+        int separator = subtitle.indexOf(" & ");
+        return separator > 0 && matchesTitle(result, "song", result.title(), subtitle.substring(0, separator));
+    }
+
+    private boolean matchesRequest(SearchResult result) {
+        if (requestedCategory != null && requestedCategory != result.category()) return false;
         String mediaType = switch (result.category()) {
             case SONGS -> "song";
             case ALBUMS -> "album";
@@ -223,67 +388,49 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             case EPISODES -> "episode";
             default -> "";
         };
-        if (mediaType.isEmpty()) return MatchRank.NONE;
+        if (mediaType.isEmpty()) return false;
 
         String title = result.title();
         String subtitle = result.subtitle();
-
-        if (hasOnlyQuery() && result.topResult() && result.category() == ResultCategory.PODCASTS
-                && matchesPodcastTitle(title, subtitle)) {
-            return MatchRank.TOP_TITLE;
-        }
-        MatchRank rank = rankTitle(result, mediaType, title, subtitle);
-        if (rank != MatchRank.NONE || result.category() != ResultCategory.SONGS) return rank;
+        if (matchesTitle(result, mediaType, title, subtitle)) return true;
+        if (result.category() != ResultCategory.SONGS) return false;
 
         // Guests omitted from the request can appear as "(feat. A and B)" and "Artist, A & B".
         var featuredCredit = FEATURED_ARTISTS.matcher(title);
-        if (!featuredCredit.find()) return MatchRank.NONE;
+        if (!featuredCredit.find()) return false;
         String featuredArtists = featuredCredit.group(1).replace(" and ", " & ");
         String guestCreditPattern = "(?:, | & )" + Pattern.quote(featuredArtists) + "(?= • |$)";
-        return rankTitle(result, mediaType, title.substring(0, featuredCredit.start()),
+        return matchesTitle(result, mediaType, title.substring(0, featuredCredit.start()),
                 subtitle.replaceAll(guestCreditPattern, ""));
     }
 
-    private boolean matchesPodcastTitle(String title, String subtitle) {
-        // YouTube Music can list a show as "[show] Podcast | Full Episodes".
-        String show = title.split(" \\| ", 2)[0];
-        if (show.equalsIgnoreCase(subtitle + " Podcast")) show = subtitle;
-        if (matchesText(show)) return true;
-
-        // Gemini split a show name into two words that exactly matched a song title.
-        String spoken = SPOKEN_MORPHE_SUFFIX.matcher(text).replaceFirst("");
-        return spoken.replace(" ", "").equalsIgnoreCase(show.replace(" ", ""));
-    }
-
-    private MatchRank rankTitle(SearchResult result, String mediaType, String title, String subtitle) {
+    private boolean matchesTitle(SearchResult result, String mediaType, String title, String subtitle) {
         int remainingLength = text.length() - title.length();
-        if (remainingLength < 0) return MatchRank.NONE;
-        if (hasNameFromExtras && !matchesText(title)) return MatchRank.NONE;
+        if (remainingLength < 0) return false;
+        if (hasNameFromExtras && !matchesText(title)) return false;
 
         // The subtitle lists the type, artist and duration. Check the artist to avoid covers.
         String[] details = subtitle.split(" • ");
         boolean artistIsTitle = result.category() == ResultCategory.ARTISTS && artist.equalsIgnoreCase(title);
-        if (!artistIsTitle && !matchesDetail(artist, details)) return MatchRank.NONE;
-        if (!matchesDetail(album, details)) return MatchRank.NONE;
+        if (!artistIsTitle && !matchesDetail(artist, details)) return false;
+        if (!matchesDetail(album, details)) return false;
+        if (hasNameFromExtras) return true;
+        if (matchesMediaType(title, mediaType)) return true;
 
-        MatchRank titleRank = result.topResult() ? MatchRank.TOP_TITLE : MatchRank.TITLE;
-        if (hasNameFromExtras) return titleRank;
-
-        MatchRank match = rankQuery(title, mediaType, titleRank);
-        if (remainingLength == 0) return match;
-        MatchRank detailRank = result.topResult() ? MatchRank.TOP_TITLE_AND_DETAIL : MatchRank.TITLE_AND_DETAIL;
+        // A title alone can match an unrelated public playlist farther down the page.
+        boolean song = result.category() == ResultCategory.SONGS;
+        if ((requestedCategory != null || (song && !artist.isEmpty())) && matchesText(title)) return true;
         for (String entry : details) {
-            if (match == MatchRank.TYPE_IN_QUERY) break;
             String detail = entry.trim();
             if (detail.isEmpty() || detail.length() >= remainingLength) continue;
 
             // Gemini sometimes drops "by" from "[song] by [artist]".
-            MatchRank withoutBy = rankQuery(title + " " + detail, mediaType, detailRank);
-            MatchRank withBy = rankQuery(title + " by " + detail, mediaType, detailRank);
-            if (withoutBy.compareTo(match) > 0) match = withoutBy;
-            if (withBy.compareTo(match) > 0) match = withBy;
+            String withoutBy = title + " " + detail;
+            String withBy = title + " by " + detail;
+            if ((song || requestedCategory != null) && (matchesText(withoutBy) || matchesText(withBy))) return true;
+            if (matchesMediaType(withoutBy, mediaType) || matchesMediaType(withBy, mediaType)) return true;
         }
-        return match;
+        return false;
     }
 
     private static boolean matchesDetail(String requested, String[] details) {
@@ -294,14 +441,10 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
         return false;
     }
 
-    private MatchRank rankQuery(String candidate, String mediaType, MatchRank titleRank) {
-        // "Album" can be part of a title, so in the query it only affects ranking.
-        if (matchesText(mediaType + " " + candidate)
+    private boolean matchesMediaType(String candidate, String mediaType) {
+        return matchesText(mediaType + " " + candidate)
                 || matchesText("the " + mediaType + " " + candidate)
-                || matchesText(candidate + " " + mediaType)) {
-            return MatchRank.TYPE_IN_QUERY;
-        }
-        return matchesText(candidate) ? titleRank : MatchRank.NONE;
+                || matchesText(candidate + " " + mediaType);
     }
 
     private boolean matchesText(String candidate) {
