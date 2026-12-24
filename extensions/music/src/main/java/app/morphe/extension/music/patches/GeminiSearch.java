@@ -14,13 +14,17 @@ import android.provider.MediaStore;
 
 import androidx.annotation.Nullable;
 
+import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.ResultCategory;
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.SearchResult;
+import app.morphe.extension.music.shared.metadata.MetadataRules;
 
 /**
  * Gemini can send "[song] [artist]" as one query with a wildcard media type
@@ -41,6 +45,8 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
      */
     private static final Pattern FEATURED_ARTISTS = Pattern.compile(
             " \\(feat\\. ([^()]+)\\)$", Pattern.CASE_INSENSITIVE);
+
+    private static final Set<String> CREDIT_WORDS = Set.of("", "by", "and", "feat", "ft");
 
     private GeminiSearch(String query, @Nullable ResultCategory requestedCategory,
                          String nameFromExtras, String artist, String album) {
@@ -159,14 +165,19 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             break;
         }
 
-        // Use the first playable result when Gemini spells a title differently
-        // or the requested version is only available as a video.
         if (bestMediaId == null && canPlaySong) {
             searchLibrary = hasOnlyQuery();
             for (SearchResult result : results) {
                 bestMediaId = result.mediaId();
                 if (bestMediaId == null) continue;
-                if (result.topResult() && matchesText(result.title())) searchLibrary = false;
+                if (artist.isEmpty() && result.topResult() && matchesText(result.title())) {
+                    searchLibrary = false;
+                } else if (album.isEmpty() && switch (result.category()) {
+                    case SONGS, VIDEOS, EPISODES -> true;
+                    default -> false;
+                }) {
+                    bestMediaId = findRecordingMediaId(results, result, bestMediaId);
+                }
                 break;
             }
         }
@@ -178,6 +189,42 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
 
         // Private playlists can be missing from search, even with an exact title.
         findLibraryPlaylist(this::matchesPlaylistTitle, mediaIdFuture, bestMediaId);
+    }
+
+    private static Set<String> recordingWords(String text) {
+        String normalized = MetadataRules.normalizeForCatalog(text, false);
+        Set<String> words = new LinkedHashSet<>(Arrays.asList(normalized.split(" ")));
+        words.removeAll(CREDIT_WORDS);
+        return words;
+    }
+
+    private static boolean matchesArtistCredit(Set<String> requested, Set<String> title, String subtitle) {
+        for (String detail : subtitle.split(" • ")) {
+            Set<String> credit = recordingWords(detail);
+            credit.addAll(title);
+            if (requested.equals(credit)) return true;
+        }
+        return false;
+    }
+
+    private String findRecordingMediaId(List<SearchResult> results, SearchResult first, String fallback) {
+        String query = hasNameFromExtras ? text : SPOKEN_MORPHE_SUFFIX.matcher(text).replaceFirst("");
+        Set<String> requested = recordingWords(query + " " + artist);
+        if (requested.size() < 2) return fallback;
+
+        for (SearchResult result : results) {
+            if (result.category() != ResultCategory.SONGS) continue;
+            Set<String> title = recordingWords(result.title());
+            if (title.isEmpty()) continue;
+
+            boolean sameTitle = requested.equals(title);
+            if (sameTitle && result == first) return fallback;
+            if (matchesArtistCredit(requested, title, result.subtitle())) {
+                String mediaId = result.mediaId();
+                if (mediaId != null) return mediaId;
+            }
+        }
+        return fallback;
     }
 
     @Nullable
