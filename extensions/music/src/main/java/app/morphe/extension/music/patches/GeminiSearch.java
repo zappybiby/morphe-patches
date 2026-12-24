@@ -25,6 +25,7 @@ import java.util.regex.Pattern;
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.ResultCategory;
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.SearchResult;
 import app.morphe.extension.music.shared.metadata.MetadataRules;
+import app.morphe.extension.shared.ResourceUtils;
 
 /**
  * Gemini can send "[song] [artist]" as one query with a wildcard media type
@@ -47,7 +48,9 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
     private static final Pattern FEATURED_ARTISTS = Pattern.compile(
             " \\((?:feat\\.|with) ([^()]+)\\)$", Pattern.CASE_INSENSITIVE);
 
-    private static final Set<String> CREDIT_WORDS = Set.of("", "by", "and", "feat", "ft");
+    private static final Set<String> CREDIT_WORDS = Set.of("", "by", "and", "de", "por", "y", "feat", "ft");
+    private static final Set<String> VIDEO_LABELS = Set.of(
+            "lyrics", "lyric", "letra", "official", "oficial", "music", "video", "audio", "hd", "hq", "4k", "x");
 
     private GeminiSearch(String query, @Nullable ResultCategory requestedCategory,
                          String nameFromExtras, String artist, String album) {
@@ -180,6 +183,8 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
                     searchLibrary = false;
                 } else if (album.isEmpty() && switch (result.category()) {
                     case SONGS, VIDEOS, EPISODES -> true;
+                    // A full album can start with a different track. Singles and EPs share this category.
+                    case ALBUMS -> result.subtitle().startsWith(ResourceUtils.getString("album_label") + " • ");
                     default -> false;
                 }) {
                     bestMediaId = findRecordingMediaId(results, result, bestMediaId);
@@ -239,6 +244,14 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
         return false;
     }
 
+    private static boolean sameSongArtist(SearchResult first, SearchResult result) {
+        if (result.category() != ResultCategory.SONGS) return false;
+        if (first.category() != ResultCategory.SONGS && first.category() != ResultCategory.VIDEOS) return false;
+        // The artist follows the type label in a song row. A video can omit that label.
+        String[] details = result.subtitle().split(" • ");
+        return details.length > 1 && matchesDetail(details[1], first.subtitle().split(" • "));
+    }
+
     /**
      * Compares the words in the request with each recording's title and artist credit.
      * If those words don't identify a recording, keep the playable ID already found for {@code first}.
@@ -248,20 +261,39 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
         Set<String> requested = recordingWords(query + " " + artist);
         if (requested.size() < 2) return fallback;
 
+        String creditedVideo = null;
         String alternative = null;
         for (SearchResult result : results) {
-            if (result.category() != ResultCategory.SONGS) continue;
+            boolean video = result.category() == ResultCategory.VIDEOS;
+            if (!video && result.category() != ResultCategory.SONGS) continue;
             Set<String> title = recordingWords(result.title());
+
+            boolean official = video && (title.contains("official") || title.contains("oficial"));
+            // A video label can also be part of the title. Keep it if the listener said it.
+            if (video) title.removeIf(word -> VIDEO_LABELS.contains(word) && !requested.contains(word));
             if (title.isEmpty()) continue;
 
             boolean sameTitle = matchesRecordingWords(requested, title);
             if (sameTitle && result == first) return fallback;
-            if (matchesArtistCredit(requested, title, result.subtitle())) {
+            if (official && !requested.contains("remastered")) title.remove("remastered");
+            // A live recording can come first. Prefer the exact song title when the artist also matches.
+            if (sameTitle && sameSongArtist(first, result)
+                    || matchesArtistCredit(requested, title, result.subtitle())) {
                 String mediaId = result.mediaId();
-                if (mediaId != null) return mediaId;
+                if (mediaId == null) continue;
+                if (result == first || !video || official) return mediaId;
+                // A clip can have the same credits as the full song. Keep looking for a song or official video.
+                if (creditedVideo == null) creditedVideo = mediaId;
+                continue;
             }
 
-            if (alternative != null) continue;
+            if (creditedVideo != null || alternative != null) continue;
+
+            // When a video credits the uploader, the title may be the only place that names the artist.
+            if (video && sameTitle) {
+                alternative = result.mediaId();
+                continue;
+            }
 
             var featured = FEATURED_ARTISTS.matcher(result.title());
             if (featured.find() && matchesArtistCredit(requested,
@@ -269,6 +301,7 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
                 alternative = result.mediaId();
             }
         }
+        if (creditedVideo != null) return creditedVideo;
         if (alternative != null) return alternative;
         return fallback;
     }
