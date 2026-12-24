@@ -198,11 +198,23 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
         return words;
     }
 
+    private static boolean matchesRecordingWords(Set<String> requested, Set<String> candidate) {
+        if (requested.size() == candidate.size()) return requested.equals(candidate);
+        if (Math.abs(requested.size() - candidate.size()) != 1) return false;
+
+        // Gemini can split "Waterhouse" or join "TiK ToK". Keep the order of the two words.
+        Set<String> missing = new LinkedHashSet<>(requested);
+        missing.removeAll(candidate);
+        Set<String> extra = new LinkedHashSet<>(candidate);
+        extra.removeAll(requested);
+        return missing.size() + extra.size() == 3 && String.join("", missing).equals(String.join("", extra));
+    }
+
     private static boolean matchesArtistCredit(Set<String> requested, Set<String> title, String subtitle) {
         for (String detail : subtitle.split(" • ")) {
             Set<String> credit = recordingWords(detail);
             credit.addAll(title);
-            if (requested.equals(credit)) return true;
+            if (matchesRecordingWords(requested, credit)) return true;
         }
         return false;
     }
@@ -217,7 +229,7 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             Set<String> title = recordingWords(result.title());
             if (title.isEmpty()) continue;
 
-            boolean sameTitle = requested.equals(title);
+            boolean sameTitle = matchesRecordingWords(requested, title);
             if (sameTitle && result == first) return fallback;
             if (matchesArtistCredit(requested, title, result.subtitle())) {
                 String mediaId = result.mediaId();
