@@ -225,6 +225,13 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
         return false;
     }
 
+    private static boolean sameSongArtist(SearchResult first, SearchResult result) {
+        if (result.category() != ResultCategory.SONGS) return false;
+        if (first.category() != ResultCategory.SONGS && first.category() != ResultCategory.VIDEOS) return false;
+        String[] details = result.subtitle().split(" • ");
+        return details.length > 1 && matchesDetail(details[1], first.subtitle().split(" • "));
+    }
+
     private String findRecordingMediaId(List<SearchResult> results, SearchResult first, String fallback) {
         String query = hasNameFromExtras ? text : SPOKEN_MORPHE_SUFFIX.matcher(text).replaceFirst("");
         Set<String> requested = recordingWords(query + " " + artist);
@@ -238,7 +245,9 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
 
             boolean sameTitle = matchesRecordingWords(requested, title);
             if (sameTitle && result == first) return fallback;
-            if (matchesArtistCredit(requested, title, result.subtitle())) {
+            // "In the End" can return a live recording first. Check the artist before choosing the studio track.
+            if (sameTitle && sameSongArtist(first, result)
+                    || matchesArtistCredit(requested, title, result.subtitle())) {
                 String mediaId = result.mediaId();
                 if (mediaId != null) return mediaId;
             }
