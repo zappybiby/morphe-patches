@@ -192,7 +192,7 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
     }
 
     private static Set<String> recordingWords(String text) {
-        String normalized = MetadataRules.normalizeForCatalog(text, false);
+        String normalized = MetadataRules.normalizeForCatalog(text.replace('$', 's'), false);
         Set<String> words = new LinkedHashSet<>(Arrays.asList(normalized.split(" ")));
         words.removeAll(CREDIT_WORDS);
         return words;
