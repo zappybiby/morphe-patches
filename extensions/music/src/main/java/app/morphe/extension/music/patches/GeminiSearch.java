@@ -215,6 +215,12 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             Set<String> credit = recordingWords(detail);
             credit.addAll(title);
             if (matchesRecordingWords(requested, credit)) return true;
+            if (!detail.contains(" & ")) continue;
+            for (String name : detail.split(" & ")) {
+                Set<String> artist = recordingWords(name);
+                artist.addAll(title);
+                if (matchesRecordingWords(requested, artist)) return true;
+            }
         }
         return false;
     }
