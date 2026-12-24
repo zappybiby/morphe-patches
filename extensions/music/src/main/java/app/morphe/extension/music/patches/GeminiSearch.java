@@ -236,10 +236,13 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
         return false;
     }
 
-    private static boolean matchesRemix(Set<String> requested, Set<String> version, Set<String> title) {
+    private static boolean matchesRemix(Set<String> requested, Set<String> version, Set<String> title,
+                                        List<SearchResult> results) {
+        boolean requestedStyle = false;
         for (String style : REMIX_STYLES) {
             if (!title.contains(style)) continue;
             if (!version.contains(style)) return false;
+            requestedStyle = true;
         }
 
         if (version.contains("remix")) return false;
@@ -251,7 +254,19 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             title.remove("ultra");
         }
         title.removeAll(REMIX_WORDS);
-        return title.size() >= 2 && requested.containsAll(title);
+        if (title.isEmpty() || !requested.containsAll(title)) return false;
+        if (title.size() >= 2) return true;
+        if (!requestedStyle) return false;
+
+        // For a single word like "Umbrella", check that another result credits the requested artist.
+        for (SearchResult result : results) {
+            if (result.category() != ResultCategory.SONGS && result.category() != ResultCategory.VIDEOS) continue;
+            Set<String> original = recordingWords(MetadataRules.removeBracketedText(result.title()));
+            if (!title.equals(original)) continue;
+            original.addAll(version);
+            if (matchesArtistCredit(requested, original, result.subtitle())) return true;
+        }
+        return false;
     }
 
     private static boolean sameSongArtist(SearchResult first, SearchResult result) {
@@ -301,7 +316,7 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             if (creditedVideo != null || alternative != null) continue;
 
             // Videos can name the artist in the title and credit the uploader instead.
-            if ((video && sameTitle) || (requestedVersion && matchesRemix(requested, version, title))) {
+            if ((video && sameTitle) || (requestedVersion && matchesRemix(requested, version, title, results))) {
                 alternative = result.mediaId();
                 continue;
             }
