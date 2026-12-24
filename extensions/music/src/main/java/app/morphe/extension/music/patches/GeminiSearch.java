@@ -51,6 +51,7 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
     private static final Set<String> CREDIT_WORDS = Set.of("", "by", "and", "de", "por", "y", "feat", "ft");
     private static final Set<String> REMIX_WORDS = Set.of(
             "remix", "slowed", "reverb", "sped", "nightcore", "hardtekk", "hardstyle");
+    private static final Set<String> REMIX_STYLES = Set.of("nightcore", "hardtekk", "hardstyle");
     private static final Set<String> VIDEO_LABELS = Set.of(
             "lyrics", "lyric", "letra", "official", "oficial", "music", "video", "audio", "hd", "hq", "4k", "x");
 
@@ -235,6 +236,24 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
         return false;
     }
 
+    private static boolean matchesRemix(Set<String> requested, Set<String> version, Set<String> title) {
+        for (String style : REMIX_STYLES) {
+            if (!title.contains(style)) continue;
+            if (!version.contains(style)) return false;
+        }
+
+        if (version.contains("remix")) return false;
+
+        // A remix can credit only the remixer, as in "Die Young (Hardtekk) (Slowed)".
+        if (title.contains("sped")) title.remove("up");
+        if (title.contains("slowed")) {
+            title.remove("super");
+            title.remove("ultra");
+        }
+        title.removeAll(REMIX_WORDS);
+        return title.size() >= 2 && requested.containsAll(title);
+    }
+
     private static boolean sameSongArtist(SearchResult first, SearchResult result) {
         if (result.category() != ResultCategory.SONGS) return false;
         if (first.category() != ResultCategory.SONGS && first.category() != ResultCategory.VIDEOS) return false;
@@ -282,7 +301,7 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             if (creditedVideo != null || alternative != null) continue;
 
             // Videos can name the artist in the title and credit the uploader instead.
-            if (video && sameTitle) {
+            if ((video && sameTitle) || (requestedVersion && matchesRemix(requested, version, title))) {
                 alternative = result.mediaId();
                 continue;
             }
