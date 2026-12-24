@@ -14,13 +14,17 @@ import android.provider.MediaStore;
 
 import androidx.annotation.Nullable;
 
+import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.ResultCategory;
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.SearchResult;
+import app.morphe.extension.music.shared.metadata.MetadataRules;
 
 /**
  * Gemini can send "[song] [artist]" as one query with a wildcard media type
@@ -37,10 +41,13 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             " on (?:morphe?|morf)(?: music)?$", Pattern.CASE_INSENSITIVE);
 
     /**
-     * Stripping all text in parentheses would let "[song]" match "[song] (Live)".
+     * A request can omit a guest credit. Other text in parentheses can identify
+     * a different recording, such as a live performance.
      */
     private static final Pattern FEATURED_ARTISTS = Pattern.compile(
-            " \\(feat\\. ([^()]+)\\)$", Pattern.CASE_INSENSITIVE);
+            " \\((?:feat\\.|with) ([^()]+)\\)$", Pattern.CASE_INSENSITIVE);
+
+    private static final Set<String> CREDIT_WORDS = Set.of("", "by", "and", "feat", "ft");
 
     private GeminiSearch(String query, @Nullable ResultCategory requestedCategory,
                          String nameFromExtras, String artist, String album) {
@@ -168,7 +175,15 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             for (SearchResult result : results) {
                 bestMediaId = result.mediaId();
                 if (bestMediaId == null) continue;
-                if (result.topResult() && matchesText(result.title())) searchLibrary = false;
+                // If Gemini supplied an artist, even an exact title could be a cover.
+                if (artist.isEmpty() && result.topResult() && matchesText(result.title())) {
+                    searchLibrary = false;
+                } else if (album.isEmpty() && switch (result.category()) {
+                    case SONGS, VIDEOS, EPISODES -> true;
+                    default -> false;
+                }) {
+                    bestMediaId = findRecordingMediaId(results, result, bestMediaId);
+                }
                 break;
             }
         }
@@ -180,6 +195,82 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
 
         // Private playlists can be missing from search. Keep the catalog result if the library has no match.
         findLibraryPlaylist(this::matchesPlaylistTitle, mediaIdFuture, bestMediaId);
+    }
+
+    /**
+     * Gemini can put the artist before or after the title. A {@link LinkedHashSet} ignores
+     * order when comparing sets but preserves it when checking for missing spaces.
+     */
+    private static Set<String> recordingWords(String text) {
+        // Some artists spell an "s" with a dollar sign, which catalog normalization would discard.
+        String normalized = MetadataRules.normalizeForCatalog(text.replace('$', 's'), false);
+        Set<String> words = new LinkedHashSet<>(Arrays.asList(normalized.split(" ")));
+        words.removeAll(CREDIT_WORDS);
+        return words;
+    }
+
+    private static boolean matchesRecordingWords(Set<String> requested, Set<String> candidate) {
+        if (requested.size() == candidate.size()) return requested.equals(candidate);
+        if (Math.abs(requested.size() - candidate.size()) != 1) return false;
+
+        // If Gemini split or joined a word, removing the common words leaves three.
+        // One must equal the other two joined in their original order.
+        Set<String> missing = new LinkedHashSet<>(requested);
+        missing.removeAll(candidate);
+        Set<String> extra = new LinkedHashSet<>(candidate);
+        extra.removeAll(requested);
+        return missing.size() + extra.size() == 3 && String.join("", missing).equals(String.join("", extra));
+    }
+
+    private static boolean matchesArtistCredit(Set<String> requested, Set<String> title, String subtitle) {
+        // The artist's position in the subtitle varies. Check each field separately so the
+        // duration and play count don't become part of the credit.
+        for (String detail : subtitle.split(" • ")) {
+            Set<String> credit = recordingWords(detail);
+            credit.addAll(title);
+            if (matchesRecordingWords(requested, credit)) return true;
+            if (!detail.contains(" & ")) continue;
+            for (String name : detail.split(" & ")) {
+                Set<String> artist = recordingWords(name);
+                artist.addAll(title);
+                if (matchesRecordingWords(requested, artist)) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Compares the words in the request with each recording's title and artist credit.
+     * If those words don't identify a recording, keep the playable ID already found for {@code first}.
+     */
+    private String findRecordingMediaId(List<SearchResult> results, SearchResult first, String fallback) {
+        String query = hasNameFromExtras ? text : SPOKEN_MORPHE_SUFFIX.matcher(text).replaceFirst("");
+        Set<String> requested = recordingWords(query + " " + artist);
+        if (requested.size() < 2) return fallback;
+
+        String alternative = null;
+        for (SearchResult result : results) {
+            if (result.category() != ResultCategory.SONGS) continue;
+            Set<String> title = recordingWords(result.title());
+            if (title.isEmpty()) continue;
+
+            boolean sameTitle = matchesRecordingWords(requested, title);
+            if (sameTitle && result == first) return fallback;
+            if (matchesArtistCredit(requested, title, result.subtitle())) {
+                String mediaId = result.mediaId();
+                if (mediaId != null) return mediaId;
+            }
+
+            if (alternative != null) continue;
+
+            var featured = FEATURED_ARTISTS.matcher(result.title());
+            if (featured.find() && matchesArtistCredit(requested,
+                    recordingWords(result.title().substring(0, featured.start())), result.subtitle())) {
+                alternative = result.mediaId();
+            }
+        }
+        if (alternative != null) return alternative;
+        return fallback;
     }
 
     @Nullable
