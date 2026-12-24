@@ -334,6 +334,22 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
         }
         if (creditedVideo != null) return creditedVideo;
         if (alternative != null) return alternative;
+
+        for (SearchResult result : results) {
+            if (result.category() != ResultCategory.ALBUMS) continue;
+            Set<String> title = recordingWords(result.title());
+            boolean remix = !version.isEmpty() && title.containsAll(version);
+            String subtitle = result.subtitle();
+            if (!subtitle.startsWith(ResourceUtils.getString("single_label") + " • ")) continue;
+            boolean matches = matchesArtistCredit(requested, title, subtitle);
+            if (!matches && remix) {
+                matches = matchesRecordingWords(requested, title)
+                        || matchesRemix(requested, version, title, false, results);
+            }
+            if (!matches) continue;
+            String mediaId = result.mediaId();
+            if (mediaId != null) return mediaId;
+        }
         return fallback;
     }
 
