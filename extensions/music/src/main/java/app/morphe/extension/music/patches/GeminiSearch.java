@@ -25,6 +25,7 @@ import java.util.regex.Pattern;
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.ResultCategory;
 import app.morphe.extension.music.patches.AndroidAutoSearchResponseParser.SearchResult;
 import app.morphe.extension.music.shared.metadata.MetadataRules;
+import app.morphe.extension.shared.ResourceUtils;
 
 /**
  * Gemini can send "[song] [artist]" as one query with a wildcard media type
@@ -176,6 +177,7 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
                     searchLibrary = false;
                 } else if (album.isEmpty() && switch (result.category()) {
                     case SONGS, VIDEOS, EPISODES -> true;
+                    case ALBUMS -> result.subtitle().startsWith(ResourceUtils.getString("album_label") + " • ");
                     default -> false;
                 }) {
                     bestMediaId = findRecordingMediaId(results, result, bestMediaId);
