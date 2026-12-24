@@ -15,6 +15,7 @@ import android.provider.MediaStore;
 import androidx.annotation.Nullable;
 
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -48,6 +49,8 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             " \\((?:feat\\.|with) ([^()]+)\\)$", Pattern.CASE_INSENSITIVE);
 
     private static final Set<String> CREDIT_WORDS = Set.of("", "by", "and", "de", "por", "y", "feat", "ft");
+    private static final Set<String> REMIX_WORDS = Set.of(
+            "remix", "slowed", "reverb", "sped", "nightcore", "hardtekk", "hardstyle");
     private static final Set<String> VIDEO_LABELS = Set.of(
             "lyrics", "lyric", "letra", "official", "oficial", "music", "video", "audio", "hd", "hq", "4k", "x");
 
@@ -239,7 +242,10 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
     private String findRecordingMediaId(List<SearchResult> results, SearchResult first, String fallback) {
         String query = hasNameFromExtras ? text : SPOKEN_MORPHE_SUFFIX.matcher(text).replaceFirst("");
         Set<String> requested = recordingWords(query + " " + artist);
-        if (requested.size() < 2) return fallback;
+        Set<String> version = new HashSet<>(requested);
+        version.retainAll(REMIX_WORDS);
+        if (version.size() > 1 && version.remove("remix")) requested.remove("remix");
+        if (requested.size() < 2 || version.containsAll(requested)) return fallback;
 
         String creditedVideo = null;
         String alternative = null;
@@ -247,6 +253,7 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             boolean video = result.category() == ResultCategory.VIDEOS;
             if (!video && result.category() != ResultCategory.SONGS) continue;
             Set<String> title = recordingWords(result.title());
+            boolean requestedVersion = !version.isEmpty() && title.containsAll(version);
 
             boolean official = video && (title.contains("official") || title.contains("oficial"));
             if (video) title.removeIf(word -> VIDEO_LABELS.contains(word) && !requested.contains(word));
@@ -256,12 +263,12 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             if (sameTitle && result == first) return fallback;
             if (official && !requested.contains("remastered")) title.remove("remastered");
             // "In the End" can return a live recording first. Check the artist before choosing the studio track.
-            if (sameTitle && sameSongArtist(first, result)
+            if (sameTitle && (requestedVersion || sameSongArtist(first, result))
                     || matchesArtistCredit(requested, title, result.subtitle())) {
                 String mediaId = result.mediaId();
                 if (mediaId == null) continue;
                 // A short clip can have the same title and artist as the full song.
-                if (result == first || !video || official) return mediaId;
+                if (result == first || !video || official || requestedVersion) return mediaId;
                 if (creditedVideo == null) creditedVideo = mediaId;
                 continue;
             }
