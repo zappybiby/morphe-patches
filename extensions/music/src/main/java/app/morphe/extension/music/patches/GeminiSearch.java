@@ -44,7 +44,7 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
      * Stripping all text in parentheses would let "[song]" match "[song] (Live)".
      */
     private static final Pattern FEATURED_ARTISTS = Pattern.compile(
-            " \\(feat\\. ([^()]+)\\)$", Pattern.CASE_INSENSITIVE);
+            " \\((?:feat\\.|with) ([^()]+)\\)$", Pattern.CASE_INSENSITIVE);
 
     private static final Set<String> CREDIT_WORDS = Set.of("", "by", "and", "feat", "ft");
 
@@ -230,6 +230,7 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
         Set<String> requested = recordingWords(query + " " + artist);
         if (requested.size() < 2) return fallback;
 
+        String alternative = null;
         for (SearchResult result : results) {
             if (result.category() != ResultCategory.SONGS) continue;
             Set<String> title = recordingWords(result.title());
@@ -241,7 +242,16 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
                 String mediaId = result.mediaId();
                 if (mediaId != null) return mediaId;
             }
+
+            if (alternative != null) continue;
+
+            var featured = FEATURED_ARTISTS.matcher(result.title());
+            if (featured.find() && matchesArtistCredit(requested,
+                    recordingWords(result.title().substring(0, featured.start())), result.subtitle())) {
+                alternative = result.mediaId();
+            }
         }
+        if (alternative != null) return alternative;
         return fallback;
     }
 
