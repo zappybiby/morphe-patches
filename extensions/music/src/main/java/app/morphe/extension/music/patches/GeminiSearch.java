@@ -335,12 +335,14 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
         if (creditedVideo != null) return creditedVideo;
         if (alternative != null) return alternative;
 
+        // YouTube Music lists singles and remix EPs under albums. A full album can start with a different song.
         for (SearchResult result : results) {
             if (result.category() != ResultCategory.ALBUMS) continue;
             Set<String> title = recordingWords(result.title());
             boolean remix = !version.isEmpty() && title.containsAll(version);
             String subtitle = result.subtitle();
-            if (!subtitle.startsWith(ResourceUtils.getString("single_label") + " • ")) continue;
+            if (!subtitle.startsWith(ResourceUtils.getString("single_label") + " • ")
+                    && !(remix && subtitle.startsWith(ResourceUtils.getString("ep_label") + " • "))) continue;
             boolean matches = matchesArtistCredit(requested, title, subtitle);
             if (!matches && remix) {
                 matches = matchesRecordingWords(requested, title)
