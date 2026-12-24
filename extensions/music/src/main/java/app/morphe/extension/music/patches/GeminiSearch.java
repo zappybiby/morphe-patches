@@ -47,6 +47,8 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             " \\((?:feat\\.|with) ([^()]+)\\)$", Pattern.CASE_INSENSITIVE);
 
     private static final Set<String> CREDIT_WORDS = Set.of("", "by", "and", "feat", "ft");
+    private static final Set<String> VIDEO_LABELS = Set.of(
+            "lyrics", "lyric", "official", "music", "video", "audio", "hd", "hq", "4k", "x");
 
     private GeminiSearch(String query, @Nullable ResultCategory requestedCategory,
                          String nameFromExtras, String artist, String album) {
@@ -237,22 +239,32 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
         Set<String> requested = recordingWords(query + " " + artist);
         if (requested.size() < 2) return fallback;
 
+        String creditedVideo = null;
         String alternative = null;
         for (SearchResult result : results) {
-            if (result.category() != ResultCategory.SONGS) continue;
+            boolean video = result.category() == ResultCategory.VIDEOS;
+            if (!video && result.category() != ResultCategory.SONGS) continue;
             Set<String> title = recordingWords(result.title());
+
+            boolean official = video && title.contains("official");
+            if (video) title.removeIf(word -> VIDEO_LABELS.contains(word) && !requested.contains(word));
             if (title.isEmpty()) continue;
 
             boolean sameTitle = matchesRecordingWords(requested, title);
             if (sameTitle && result == first) return fallback;
+            if (official && !requested.contains("remastered")) title.remove("remastered");
             // "In the End" can return a live recording first. Check the artist before choosing the studio track.
             if (sameTitle && sameSongArtist(first, result)
                     || matchesArtistCredit(requested, title, result.subtitle())) {
                 String mediaId = result.mediaId();
-                if (mediaId != null) return mediaId;
+                if (mediaId == null) continue;
+                // A short clip can have the same title and artist as the full song.
+                if (result == first || !video || official) return mediaId;
+                if (creditedVideo == null) creditedVideo = mediaId;
+                continue;
             }
 
-            if (alternative != null) continue;
+            if (creditedVideo != null || alternative != null) continue;
 
             var featured = FEATURED_ARTISTS.matcher(result.title());
             if (featured.find() && matchesArtistCredit(requested,
@@ -260,6 +272,7 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
                 alternative = result.mediaId();
             }
         }
+        if (creditedVideo != null) return creditedVideo;
         if (alternative != null) return alternative;
         return fallback;
     }
