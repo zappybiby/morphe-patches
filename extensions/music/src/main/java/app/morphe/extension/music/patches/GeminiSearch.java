@@ -237,7 +237,7 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
     }
 
     private static boolean matchesRemix(Set<String> requested, Set<String> version, Set<String> title,
-                                        List<SearchResult> results) {
+                                        boolean video, List<SearchResult> results) {
         boolean requestedStyle = false;
         for (String style : REMIX_STYLES) {
             if (!title.contains(style)) continue;
@@ -245,6 +245,11 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             requestedStyle = true;
         }
 
+        // For a one-word title, "Infinity Hardtekk" shouldn't match "The Love Infinity of Forever | Hardtekk".
+        if (video && title.containsAll(requested)) {
+            return requested.size() - version.size() > 1
+                    || String.join(" ", title).contains(String.join(" ", requested));
+        }
         if (version.contains("remix")) return false;
 
         // A remix can credit only the remixer, as in "Die Young (Hardtekk) (Slowed)".
@@ -316,7 +321,7 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             if (creditedVideo != null || alternative != null) continue;
 
             // Videos can name the artist in the title and credit the uploader instead.
-            if ((video && sameTitle) || (requestedVersion && matchesRemix(requested, version, title, results))) {
+            if ((video && sameTitle) || (requestedVersion && matchesRemix(requested, version, title, video, results))) {
                 alternative = result.mediaId();
                 continue;
             }
