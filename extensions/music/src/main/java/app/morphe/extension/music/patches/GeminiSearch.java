@@ -254,6 +254,9 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             if (!video && result.category() != ResultCategory.SONGS) continue;
             Set<String> title = recordingWords(result.title());
             boolean requestedVersion = !version.isEmpty() && title.containsAll(version);
+            // A mashup like "On the Floor x Stereo Love" can also contain all the requested words.
+            if (result == first && requestedVersion && !title.contains("x")
+                    && recordingWords(result.title() + " " + result.subtitle()).containsAll(requested)) return fallback;
 
             boolean official = video && (title.contains("official") || title.contains("oficial"));
             if (video) title.removeIf(word -> VIDEO_LABELS.contains(word) && !requested.contains(word));
