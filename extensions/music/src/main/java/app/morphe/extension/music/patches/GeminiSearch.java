@@ -138,6 +138,7 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             return;
         }
 
+        boolean canPlaySong = requestedCategory == null || requestedCategory == ResultCategory.SONGS;
         MatchRank bestRank = MatchRank.NONE;
         ResultCategory bestCategory = null;
         String bestMediaId = null;
@@ -170,15 +171,24 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             bestMediaId = candidateId;
         }
 
-        if (!shouldSearchLibrary(bestCategory, bestRank)) {
+        boolean searchLibrary = shouldSearchLibrary(bestCategory, bestRank);
+        // Use the first playable result when Gemini spells a title differently
+        // or the requested version is only available as a video.
+        if (bestMediaId == null && canPlaySong) {
+            searchLibrary = hasOnlyQuery();
+            for (SearchResult result : results) {
+                bestMediaId = result.mediaId();
+                if (bestMediaId == null) continue;
+                if (result.topResult() && matchesText(result.title())) searchLibrary = false;
+                break;
+            }
+        }
+
+        if (!searchLibrary) {
             mediaIdFuture.complete(bestMediaId);
             return;
         }
 
-        // A mood request returned a mix with none of the query words in its title.
-        if (hasOnlyQuery() && bestMediaId == null) {
-            bestMediaId = findMixMediaId(results, SearchResult::topResult);
-        }
         findLibraryPlaylist(this::matchesPlaylistTitle, mediaIdFuture, bestMediaId);
     }
 
