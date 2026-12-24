@@ -266,6 +266,12 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
 
             if (creditedVideo != null || alternative != null) continue;
 
+            // Videos can name the artist in the title and credit the uploader instead.
+            if (video && sameTitle) {
+                alternative = result.mediaId();
+                continue;
+            }
+
             var featured = FEATURED_ARTISTS.matcher(result.title());
             if (featured.find() && matchesArtistCredit(requested,
                     recordingWords(result.title().substring(0, featured.start())), result.subtitle())) {
