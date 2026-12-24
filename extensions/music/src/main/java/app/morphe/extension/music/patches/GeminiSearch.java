@@ -145,7 +145,12 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
                 }
             }
 
-            if (!matchesRequest(result)) continue;
+            if (!matchesRequest(result)) {
+                // "Purple Rain" credits "Prince & The Revolution". A request may name only Prince.
+                // Prefer a full artist match if one appears later.
+                if (bestMediaId == null && canPlaySong && matchesFirstArtist(result)) bestMediaId = result.mediaId();
+                continue;
+            }
 
             String candidateId = result.mediaId();
             if (candidateId == null) continue;
@@ -188,6 +193,13 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
     private boolean matchesPlaylistTitle(String title) {
         // "Playlist" can be part of the saved name.
         return matchesText(title) || (!hasNameFromExtras && matchesMediaType(title, "playlist"));
+    }
+
+    private boolean matchesFirstArtist(SearchResult result) {
+        if (result.category() != ResultCategory.SONGS) return false;
+        String subtitle = result.subtitle();
+        int separator = subtitle.indexOf(" & ");
+        return separator > 0 && matchesTitle(result, "song", result.title(), subtitle.substring(0, separator));
     }
 
     private boolean matchesRequest(SearchResult result) {
