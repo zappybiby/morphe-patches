@@ -11,6 +11,9 @@ package app.morphe.extension.shared.patches;
 
 import static app.morphe.extension.shared.patches.AppCheckPatch.IS_YOUTUBE_MUSIC;
 
+import android.media.MediaCodecList;
+import android.media.MediaFormat;
+
 import androidx.annotation.Nullable;
 
 import com.google.protobuf.ByteString;
@@ -45,6 +48,7 @@ import app.morphe.extension.shared.innertube.Offline.OfflineVideoAction;
 import app.morphe.extension.shared.innertube.Offline.OfflineVideoEndpoint;
 import app.morphe.extension.shared.innertube.Offline.OfflineabilityContainer;
 import app.morphe.extension.shared.innertube.Offline.OfflineabilityRenderer;
+import app.morphe.extension.shared.innertube.PlayerResponseOuterClass.Format;
 import app.morphe.extension.shared.innertube.PlayerResponseOuterClass.PlayerGestureConfig;
 import app.morphe.extension.shared.innertube.PlayerResponseOuterClass.VideoDetails;
 import app.morphe.extension.shared.innertube.SavedVideo.OfflineState;
@@ -183,6 +187,8 @@ public class BaseInAppDownloadsPatch {
      * Implemented by the app class of a stream.
      */
     public interface FormatStreamInterface {
+        MessageLite patch_getFormat();
+
         int patch_getItag();
 
         /**
@@ -417,19 +423,20 @@ public class BaseInAppDownloadsPatch {
 
     /**
      * @param stream Video stream the app picked, or null.
-     * @return A stream of the quality if the app picked none, and higher qualities are forced,
-     *         otherwise the stream the app picked.
+     * @return A compatible 1080p alternative in Music, a forced higher quality, or the app's pick.
      */
     @Nullable
     protected static FormatStreamInterface getDownloadVideoStream(int quality, int maxHeight,
                                                                   StreamingDataInterface streamingData,
-                                                                  @Nullable FormatStreamInterface stream) {
+                                                                  @Nullable FormatStreamInterface stream)
+            throws InvalidProtocolBufferException {
         // A quality of 0 is audio only, which saves no video stream.
         if (quality <= 0 || !isInAppDownloadMode()) {
             return stream;
         }
 
-        if (stream != null && qualityOf(stream) == quality) {
+        int pickedQuality = stream == null ? -1 : qualityOf(stream);
+        if (pickedQuality == quality) {
             return stream;
         }
 
@@ -447,18 +454,78 @@ public class BaseInAppDownloadsPatch {
         Logger.printDebug(() -> {
             String picked = stream == null
                     ? "no stream"
-                    : qualityOf(stream) + "p (" + describe(stream) + ")";
+                    : pickedQuality + "p (" + describe(stream) + ")";
             return quality + "p streams " + describeStreams(qualityStreams)
                     + " are ruled out by the device or server checks. The app picked " + picked;
         });
 
-        if (!SharedYouTubeSettings.DOWNLOAD_FORCE_4K.get() || quality <= FULL_HD_HEIGHT || quality > maxHeight) {
+        if (quality > maxHeight) {
+            return stream;
+        }
+
+        // Music can discard VP9 and H.264 before it checks whether the AV1 decoder supports 1080p.
+        if (IS_YOUTUBE_MUSIC && quality == FULL_HD_HEIGHT && stream != null
+                && pickedQuality > 0 && pickedQuality < quality && codecOf(stream).startsWith("av01")) {
+            FormatStreamInterface alternative = findAv1Fallback(qualityStreams);
+            if (alternative != null) {
+                Logger.printDebug(() -> "Replacing " + describe(stream) + " with " + describe(alternative));
+                return alternative;
+            }
+        }
+
+        if (quality <= FULL_HD_HEIGHT || !SharedYouTubeSettings.DOWNLOAD_FORCE_4K.get()) {
             return stream;
         }
 
         FormatStreamInterface forcedStream = preferredStream(qualityStreams, stream);
         Logger.printDebug(() -> "Forcing " + quality + "p stream: " + describe(forcedStream));
         return forcedStream;
+    }
+
+    @Nullable
+    private static FormatStreamInterface findAv1Fallback(List<FormatStreamInterface> streams)
+            throws InvalidProtocolBufferException {
+        MediaCodecList decoders = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+        boolean hasAv1 = false;
+        for (FormatStreamInterface stream : streams) {
+            String codec = codecOf(stream);
+            if (!codec.startsWith("av01") || isHdrCodec(codec)) {
+                continue;
+            }
+            hasAv1 = true;
+            MediaFormat av1 = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AV1,
+                    stream.patch_getWidth(), stream.patch_getHeight());
+            if (decoders.findDecoderForFormat(av1) != null) {
+                return null;
+            }
+        }
+        if (!hasAv1) {
+            return null;
+        }
+
+        FormatStreamInterface avc = null;
+        for (FormatStreamInterface stream : streams) {
+            String codec = codecOf(stream);
+            boolean vp9 = codec.startsWith("vp9") || codec.startsWith("vp09");
+            if (isHdrCodec(codec) || (!vp9 && !codec.startsWith("avc1"))) {
+                continue;
+            }
+            int fps = Format.parseFrom(stream.patch_getFormat().toByteArray()).getFps();
+            if (fps <= 0) {
+                continue;
+            }
+            MediaFormat format = MediaFormat.createVideoFormat(
+                    vp9 ? MediaFormat.MIMETYPE_VIDEO_VP9 : MediaFormat.MIMETYPE_VIDEO_AVC,
+                    stream.patch_getWidth(), stream.patch_getHeight());
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+            if (decoders.findDecoderForFormat(format) != null) {
+                if (vp9) {
+                    return stream;
+                }
+                avc = stream;
+            }
+        }
+        return avc;
     }
 
     private static boolean isVideo(FormatStreamInterface stream) {

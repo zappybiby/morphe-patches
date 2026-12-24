@@ -68,6 +68,12 @@ internal fun hookDownloadQualities() {
 internal val formatStreamInterfacePatch = patch {
     execute {
         FormatStreamModelToStringFingerprint.let {
+            it.classDef.addPatchInterface(
+                EXTENSION_FORMAT_STREAM_INTERFACE,
+                "patch_getFormat",
+                it.instructionMatches[5].fieldReference
+            )
+
             mapOf(
                 "itag" to "patch_getItag",
                 "width" to "patch_getWidth",
