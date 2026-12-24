@@ -200,9 +200,11 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
 
     private static Set<String> recordingWords(String text) {
         String normalized = MetadataRules.normalizeForCatalog(text.replace('$', 's'), false)
+                .replace("hard tekk", "hardtekk").replace("remix of ", "remix ").replace("version of ", "")
                 .replace("reverbed", "reverb").replace("s l o w e d", "slowed").replace("r e v e r b", "reverb");
         Set<String> words = new LinkedHashSet<>(Arrays.asList(normalized.split(" ")));
         words.removeAll(CREDIT_WORDS);
+        if (words.remove("hardtek")) words.add("hardtekk");
         return words;
     }
 
