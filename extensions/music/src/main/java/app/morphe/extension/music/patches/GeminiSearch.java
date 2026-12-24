@@ -46,9 +46,9 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
     private static final Pattern FEATURED_ARTISTS = Pattern.compile(
             " \\((?:feat\\.|with) ([^()]+)\\)$", Pattern.CASE_INSENSITIVE);
 
-    private static final Set<String> CREDIT_WORDS = Set.of("", "by", "and", "feat", "ft");
+    private static final Set<String> CREDIT_WORDS = Set.of("", "by", "and", "de", "por", "y", "feat", "ft");
     private static final Set<String> VIDEO_LABELS = Set.of(
-            "lyrics", "lyric", "official", "music", "video", "audio", "hd", "hq", "4k", "x");
+            "lyrics", "lyric", "letra", "official", "oficial", "music", "video", "audio", "hd", "hq", "4k", "x");
 
     private GeminiSearch(String query, @Nullable ResultCategory requestedCategory,
                          String nameFromExtras, String artist, String album) {
@@ -246,7 +246,7 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             if (!video && result.category() != ResultCategory.SONGS) continue;
             Set<String> title = recordingWords(result.title());
 
-            boolean official = video && title.contains("official");
+            boolean official = video && (title.contains("official") || title.contains("oficial"));
             if (video) title.removeIf(word -> VIDEO_LABELS.contains(word) && !requested.contains(word));
             if (title.isEmpty()) continue;
 
