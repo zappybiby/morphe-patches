@@ -15,6 +15,7 @@ import android.provider.MediaStore;
 import androidx.annotation.Nullable;
 
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -49,6 +50,9 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             " \\((?:feat\\.|with) ([^()]+)\\)$", Pattern.CASE_INSENSITIVE);
 
     private static final Set<String> CREDIT_WORDS = Set.of("", "by", "and", "de", "por", "y", "feat", "ft");
+    private static final Set<String> REMIX_WORDS = Set.of(
+            "remix", "slowed", "reverb", "sped", "nightcore", "hardtekk", "hardstyle");
+    private static final Set<String> REMIX_STYLES = Set.of("nightcore", "hardtekk", "hardstyle");
     private static final Set<String> VIDEO_LABELS = Set.of(
             "lyrics", "lyric", "letra", "official", "oficial", "music", "video", "audio", "hd", "hq", "4k", "x");
 
@@ -208,9 +212,12 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
      */
     private static Set<String> recordingWords(String text) {
         // Some artists spell an "s" with a dollar sign, which catalog normalization would discard.
-        String normalized = MetadataRules.normalizeForCatalog(text.replace('$', 's'), false);
+        String normalized = MetadataRules.normalizeForCatalog(text.replace('$', 's'), false)
+                .replace("hard tekk", "hardtekk").replace("remix of ", "remix ").replace("version of ", "")
+                .replace("reverbed", "reverb").replace("s l o w e d", "slowed").replace("r e v e r b", "reverb");
         Set<String> words = new LinkedHashSet<>(Arrays.asList(normalized.split(" ")));
         words.removeAll(CREDIT_WORDS);
+        if (words.remove("hardtek")) words.add("hardtekk");
         return words;
     }
 
@@ -244,6 +251,52 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
         return false;
     }
 
+    /**
+     * A remix may credit only the remixer. The caller has already checked that the title
+     * contains the requested version. This check can remove version words from {@code title}.
+     */
+    private static boolean matchesRemix(Set<String> requested, Set<String> version, Set<String> title,
+                                        boolean video, List<SearchResult> results) {
+        // A speed match alone can pick a style the listener didn't request.
+        boolean requestedStyle = false;
+        for (String style : REMIX_STYLES) {
+            if (!title.contains(style)) continue;
+            if (!version.contains(style)) return false;
+            requestedStyle = true;
+        }
+
+        // A short song name can occur by chance in a longer video title. If only one word
+        // identifies the song, require it and the version to appear together.
+        if (video && title.containsAll(requested)) {
+            return requested.size() - version.size() > 1
+                    || String.join(" ", title).contains(String.join(" ", requested));
+        }
+        // With only "remix" to distinguish versions, don't accept a partial title match.
+        if (version.contains("remix")) return false;
+
+        // "Sped up" and "super slowed" include extra words that belong to the speed label.
+        if (title.contains("sped")) title.remove("up");
+        if (title.contains("slowed")) {
+            title.remove("super");
+            title.remove("ultra");
+        }
+        title.removeAll(REMIX_WORDS);
+        if (title.isEmpty() || !requested.containsAll(title)) return false;
+        if (title.size() >= 2) return true;
+        if (!requestedStyle) return false;
+
+        // Many songs can share a short title. For a single word, require a song or video
+        // whose artist credit accounts for the rest of the request.
+        for (SearchResult result : results) {
+            if (result.category() != ResultCategory.SONGS && result.category() != ResultCategory.VIDEOS) continue;
+            Set<String> original = recordingWords(MetadataRules.removeBracketedText(result.title()));
+            if (!title.equals(original)) continue;
+            original.addAll(version);
+            if (matchesArtistCredit(requested, original, result.subtitle())) return true;
+        }
+        return false;
+    }
+
     private static boolean sameSongArtist(SearchResult first, SearchResult result) {
         if (result.category() != ResultCategory.SONGS) return false;
         if (first.category() != ResultCategory.SONGS && first.category() != ResultCategory.VIDEOS) return false;
@@ -259,7 +312,11 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
     private String findRecordingMediaId(List<SearchResult> results, SearchResult first, String fallback) {
         String query = hasNameFromExtras ? text : SPOKEN_MORPHE_SUFFIX.matcher(text).replaceFirst("");
         Set<String> requested = recordingWords(query + " " + artist);
-        if (requested.size() < 2) return fallback;
+        Set<String> version = new HashSet<>(requested);
+        version.retainAll(REMIX_WORDS);
+        // A title can name the style or speed without using the word "remix".
+        if (version.size() > 1 && version.remove("remix")) requested.remove("remix");
+        if (requested.size() < 2 || version.containsAll(requested)) return fallback;
 
         String creditedVideo = null;
         String alternative = null;
@@ -267,6 +324,11 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             boolean video = result.category() == ResultCategory.VIDEOS;
             if (!video && result.category() != ResultCategory.SONGS) continue;
             Set<String> title = recordingWords(result.title());
+            boolean requestedVersion = !version.isEmpty() && title.containsAll(version);
+            // A mashup can contain every requested word across two titles separated by "x".
+            // In that case, keep checking before accepting the first result.
+            if (result == first && requestedVersion && !title.contains("x")
+                    && recordingWords(result.title() + " " + result.subtitle()).containsAll(requested)) return fallback;
 
             boolean official = video && (title.contains("official") || title.contains("oficial"));
             // A video label can also be part of the title. Keep it if the listener said it.
@@ -277,11 +339,11 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             if (sameTitle && result == first) return fallback;
             if (official && !requested.contains("remastered")) title.remove("remastered");
             // A live recording can come first. Prefer the exact song title when the artist also matches.
-            if (sameTitle && sameSongArtist(first, result)
+            if (sameTitle && (requestedVersion || sameSongArtist(first, result))
                     || matchesArtistCredit(requested, title, result.subtitle())) {
                 String mediaId = result.mediaId();
                 if (mediaId == null) continue;
-                if (result == first || !video || official) return mediaId;
+                if (result == first || !video || official || requestedVersion) return mediaId;
                 // A clip can have the same credits as the full song. Keep looking for a song or official video.
                 if (creditedVideo == null) creditedVideo = mediaId;
                 continue;
@@ -290,7 +352,7 @@ record GeminiSearch(String text, @Nullable ResultCategory requestedCategory, boo
             if (creditedVideo != null || alternative != null) continue;
 
             // When a video credits the uploader, the title may be the only place that names the artist.
-            if (video && sameTitle) {
+            if ((video && sameTitle) || (requestedVersion && matchesRemix(requested, version, title, video, results))) {
                 alternative = result.mediaId();
                 continue;
             }
