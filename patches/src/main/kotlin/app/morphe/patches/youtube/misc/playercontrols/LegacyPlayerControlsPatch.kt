@@ -290,22 +290,22 @@ val legacyPlayerControlsPatch = patch(
             // This may not be needed if the new bold player overlay icons are in use.
             PlayerBottomGradientScrimFingerprint.let {
                 it.method.apply {
-                    val gradientFieldIndex = it.instructionMatches.last().index
-                    val gradientFieldRegister =
-                        getInstruction<TwoRegisterInstruction>(gradientFieldIndex).registerA
+                    val gradientField = it.instructionMatches.last()
+                    val controllerRegister = gradientField.getInstruction<TwoRegisterInstruction>().registerB
 
-                    val gradientViewIndex = it.instructionMatches[1].index
-                    val gradientViewRegister =
-                        getInstruction<OneRegisterInstruction>(gradientViewIndex).registerA
+                    val gradientView = it.instructionMatches[1]
+                    val gradientViewRegister = gradientView.getInstruction<OneRegisterInstruction>().registerA
 
-                    // This field is Nullable, and if null, the bottom gradient is not set.
+                    // Clear only the nullable field. YouTube still reads the local view
+                    // to size the portrait fullscreen controls.
                     addInstructions(
-                        gradientFieldIndex,
+                        gradientField.index + 1,
                         """
                             invoke-static { }, $EXTENSION_CLASS->useNullBottomGradient()Z
                             move-result t0
                             if-eqz t0, :show
-                            const/4 v$gradientFieldRegister, 0x0
+                            const/4 t0, 0x0
+                            iput-object t0, v$controllerRegister, ${gradientField.fieldReference}
                             :show
                             nop
                         """
@@ -313,7 +313,7 @@ val legacyPlayerControlsPatch = patch(
 
                     // Make the bottom gradient transparent and hide it.
                     addInstruction(
-                        gradientViewIndex + 1,
+                        gradientView.index + 1,
                         "invoke-static { v$gradientViewRegister }, " +
                                 "$EXTENSION_CLASS->hideBottomGradientScrim(Landroid/widget/ImageView;)V"
                     )
