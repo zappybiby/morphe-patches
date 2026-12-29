@@ -11,6 +11,8 @@ import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.patch
 import app.morphe.patches.shared.misc.settings.preference.SwitchPreference
 import app.morphe.patches.youtube.misc.extension.sharedExtensionPatch
+import app.morphe.patches.youtube.misc.fix.videoactionbar.overrideFullscreenPivot
+import app.morphe.patches.youtube.misc.playservice.versionCheckPatch
 import app.morphe.patches.youtube.misc.settings.PreferenceScreen
 import app.morphe.patches.youtube.misc.settings.settingsPatch
 import app.morphe.patches.youtube.shared.Constants.COMPATIBILITY_YOUTUBE
@@ -25,7 +27,8 @@ val disableLayoutUpdatesPatch = patch(
 ) {
     dependsOn(
         sharedExtensionPatch,
-        settingsPatch
+        settingsPatch,
+        versionCheckPatch
     )
 
     compatibleWith(COMPATIBILITY_YOUTUBE)
@@ -53,6 +56,8 @@ val disableLayoutUpdatesPatch = patch(
         // and the modern related video overlay is then shown half open over the seekbar (#5871).
         // If the layout updates are not disabled the flags are not changed, as the overlay
         // of the older layout does not show the modern related videos correctly (#6797).
-        overrideRelatedVideoOverlay("$EXTENSION_CLASS->fixRelatedVideoOverlay(Z)Z")
+        val overlayOverride = "$EXTENSION_CLASS->useModernFullscreenOverlay(Z)Z"
+        overrideRelatedVideoOverlay(overlayOverride)
+        overrideFullscreenPivot(overlayOverride)
     }
 }

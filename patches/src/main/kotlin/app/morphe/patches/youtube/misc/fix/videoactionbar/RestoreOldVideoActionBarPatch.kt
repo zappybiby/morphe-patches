@@ -310,16 +310,18 @@ internal val restoreOldVideoActionBarPatch = patch(
 
         // fix: The comment of the fullscreen quick actions is only in the response for the current config.
         // Without it, a loading spinner is shown in its place until the video is closed.
-        if (is_21_49_or_greater) {
-            listOf(
-                PortraitFullscreenPivotFeatureFlagFingerprint,
-                LandscapeFullscreenPivotFeatureFlagFingerprint
-            ).forEach {
-                it.method.insertLiteralOverride(
-                    it.instructionMatches.first().index,
-                    "$EXTENSION_CLASS->useFullscreenPivot(Z)Z"
-                )
-            }
-        }
+        overrideFullscreenPivot("$EXTENSION_CLASS->useFullscreenPivot(Z)Z")
+    }
+}
+
+internal fun overrideFullscreenPivot(methodDescriptor: String) {
+    if (!is_21_49_or_greater) return
+
+    listOf(
+        PortraitFullscreenPivotFeatureFlagFingerprint,
+        LandscapeFullscreenPivotFeatureFlagFingerprint
+    ).forEach {
+        it.clearMatch()
+        it.method.insertLiteralOverride(it.instructionMatches.first().index, methodDescriptor)
     }
 }
