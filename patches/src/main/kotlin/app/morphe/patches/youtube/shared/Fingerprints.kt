@@ -141,6 +141,15 @@ internal object LandscapeFullscreenPivotFeatureFlagFingerprint : Fingerprint(
     )
 )
 
+internal object PortraitFullscreenPivotFeatureFlagFingerprint : Fingerprint(
+    classFingerprint = LandscapeFullscreenPivotFeatureFlagFingerprint,
+    returnType = "Z",
+    parameters = listOf(),
+    filters = listOf(
+        literal(45901975L)
+    )
+)
+
 internal object PlayerTypeEnumFingerprint : Fingerprint(
     accessFlags = listOf(AccessFlags.STATIC, AccessFlags.CONSTRUCTOR),
     filters = listOf(

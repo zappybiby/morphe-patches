@@ -34,7 +34,7 @@ public class DisableLayoutUpdatesPatch {
      * Injection point.
      * <p>
      * Without the cold config the server sends the older related videos layout
-     * and no landscape comment preview.
+     * and omits the fullscreen comment preview and video details.
      */
     public static boolean useModernFullscreenOverlay(boolean original) {
         return !DISABLE_LAYOUT_UPDATES && original;
