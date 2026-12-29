@@ -1280,7 +1280,7 @@ public class RestoreOldVideoActionBarPatch {
     /**
      * Injection point.
      */
-    public static boolean useModernFullscreenOverlay(boolean original) {
+    public static boolean fixRelatedVideoOverlay(boolean original) {
         if (FIX_VIDEO_ACTION_BAR
                 && !Settings.INNERTUBE_COLD_CONFIG_DATA.isSetToDefault()
                 && !Settings.INNERTUBE_COLD_HASH_DATA.isSetToDefault()) {
@@ -1288,5 +1288,14 @@ public class RestoreOldVideoActionBarPatch {
         }
 
         return original;
+    }
+
+    /**
+     * Injection point.
+     * Called with the flags that show a comment at the start of the fullscreen quick actions.
+     * The responses for the overridden config do not have the comment, and have the comments button instead.
+     */
+    public static boolean useFullscreenPivot(boolean original) {
+        return original && !FIX_VIDEO_ACTION_BAR;
     }
 }

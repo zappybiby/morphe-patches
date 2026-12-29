@@ -7,25 +7,7 @@
 
 package app.morphe.patches.youtube.shared
 
-import app.morphe.patches.youtube.misc.playservice.is_21_49_or_greater
 import app.morphe.util.insertLiteralOverride
-
-/**
- * With an older cold config or none, YouTube sends the older related videos layout.
- * It omits the fullscreen comment preview and video details, leaving both panels loading.
- */
-internal fun overrideFullscreenOverlays(methodDescriptor: String) {
-    overrideRelatedVideoOverlay(methodDescriptor)
-    if (is_21_49_or_greater) {
-        listOf(
-            LandscapeFullscreenPivotFeatureFlagFingerprint,
-            PortraitFullscreenPivotFeatureFlagFingerprint
-        ).forEach {
-            it.clearMatch()
-            it.method.insertLiteralOverride(it.instructionMatches.first().index, methodDescriptor)
-        }
-    }
-}
 
 /**
  * Overrides the feature flags of the modern related video overlay, which is broken

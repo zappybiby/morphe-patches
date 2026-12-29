@@ -33,10 +33,10 @@ public class DisableLayoutUpdatesPatch {
     /**
      * Injection point.
      * <p>
-     * Without the cold config the server sends the older related videos layout
-     * and omits the fullscreen comment preview and video details.
+     * Without the cold config data the server sends the related videos of fullscreen for an older layout,
+     * which the modern overlay can't show. If the data is sent, the flags of the app match the response.
      */
-    public static boolean useModernFullscreenOverlay(boolean original) {
+    public static boolean fixRelatedVideoOverlay(boolean original) {
         return !DISABLE_LAYOUT_UPDATES && original;
     }
 }
