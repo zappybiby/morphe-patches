@@ -133,6 +133,14 @@ internal object RelateVideoOverlayLayoutParamFingerprint : Fingerprint(
     )
 )
 
+internal object LandscapeFullscreenPivotFeatureFlagFingerprint : Fingerprint(
+    returnType = "Z",
+    parameters = listOf(),
+    filters = listOf(
+        literal(45901976L)
+    )
+)
+
 internal object PlayerTypeEnumFingerprint : Fingerprint(
     accessFlags = listOf(AccessFlags.STATIC, AccessFlags.CONSTRUCTOR),
     filters = listOf(

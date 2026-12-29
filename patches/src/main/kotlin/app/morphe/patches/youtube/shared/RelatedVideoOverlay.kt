@@ -7,7 +7,22 @@
 
 package app.morphe.patches.youtube.shared
 
+import app.morphe.patches.youtube.misc.playservice.is_21_49_or_greater
 import app.morphe.util.insertLiteralOverride
+
+/**
+ * With an older cold config or none, YouTube sends the older related videos layout
+ * and omits player_overlay_comment_teaser, so the landscape preview never finishes loading.
+ */
+internal fun overrideFullscreenOverlays(methodDescriptor: String) {
+    overrideRelatedVideoOverlay(methodDescriptor)
+    if (is_21_49_or_greater) {
+        LandscapeFullscreenPivotFeatureFlagFingerprint.apply {
+            clearMatch()
+            method.insertLiteralOverride(instructionMatches.first().index, methodDescriptor)
+        }
+    }
+}
 
 /**
  * Overrides the feature flags of the modern related video overlay, which is broken

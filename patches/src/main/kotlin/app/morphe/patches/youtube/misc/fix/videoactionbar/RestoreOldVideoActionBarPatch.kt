@@ -47,7 +47,7 @@ import app.morphe.patches.youtube.misc.proto.elementProtoParserHookPatch
 import app.morphe.patches.youtube.misc.settings.PreferenceScreen
 import app.morphe.patches.youtube.misc.settings.settingsPatch
 import app.morphe.patches.youtube.shared.WatchNextResponseParserFingerprint
-import app.morphe.patches.youtube.shared.overrideRelatedVideoOverlay
+import app.morphe.patches.youtube.shared.overrideFullscreenOverlays
 import app.morphe.util.findInstructionIndicesReversedOrThrow
 import app.morphe.util.indexOfFirstInstructionReversedOrThrow
 import com.android.tools.smali.dexlib2.AccessFlags
@@ -303,7 +303,6 @@ internal val restoreOldVideoActionBarPatch = patch(
             }
         }
 
-        // fix: related video overlay is broken due to patch.
-        overrideRelatedVideoOverlay("$EXTENSION_CLASS->fixRelatedVideoOverlay(Z)Z")
+        overrideFullscreenOverlays("$EXTENSION_CLASS->useModernFullscreenOverlay(Z)Z")
     }
 }
